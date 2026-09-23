@@ -1,0 +1,31 @@
+"""MAT 文件数据模型"""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from models.mat_variable import MatVariable
+
+
+@dataclass
+class MatFile:
+    path: Path
+    variables: list = field(default_factory=list)
+    # "scipy" 表示 v7.2 及以下; "hdf5" 表示 MATLAB v7.3
+    format: str = "scipy"
+
+    @property
+    def name(self) -> str:
+        return self.path.name
+
+    def variable_names(self) -> list:
+        return [v.name for v in self.variables]
+
+    def get_variable(self, name: str) -> MatVariable:
+        for var in self.variables:
+            if var.name == name:
+                return var
+        raise KeyError(f"变量不存在: {name}")
+
+    def image_variables(self) -> list:
+        """仅返回可作为图像显示的二维/三维变量"""
+        return [v for v in self.variables if v.is_image_like]

@@ -1,0 +1,55 @@
+# ============================================================
+# MAT Image Viewer .gitignore
+# ============================================================
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+.Python
+
+# 虚拟环境
+.venv/
+venv/
+env/
+ENV/
+
+# 包管理
+*.egg-info/
+*.egg
+pip-log.txt
+pip-delete-this-directory.txt
+
+# ---------- PyInstaller ----------
+# 构建中间产物与最终产物（spec 文件需要提交，不忽略）
+build/
+dist/
+dist_diag/
+build_diag/
+*.manifest
+pyinstaller_build.log
+
+# ---------- 测试与临时文件 ----------
+testdata/
+*.log
+*.tmp
+*.bak
+*.swp
+~$*
+
+# ---------- IDE / 工具 ----------
+.vscode/
+.idea/
+*.suo
+*.user
+.claude/
+
+# ---------- Jupyter ----------
+.ipynb_checkpoints/
+
+# ---------- 系统 ----------
+.DS_Store
+Thumbs.db
+desktop.ini
