@@ -10,7 +10,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # 本应用不使用深度学习框架；环境中安装的 torch 会被依赖分析误打包
+    # 进 _internal（约 4GB），在此排除
+    excludes=["torch", "torchvision", "torchaudio"],
     noarchive=False,
     optimize=0,
 )
