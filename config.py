@@ -127,6 +127,8 @@ WINDOW_WIDTH = 1400
 WINDOW_HEIGHT = 900
 
 APP_NAME = "MAT Image Viewer"
+# 应用版本号：与 web/package.json、git tag、Release 标题保持一致
+APP_VERSION = "1.1.0"
 
 
 # ============================================================

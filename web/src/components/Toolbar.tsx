@@ -32,7 +32,7 @@ export function Toolbar(props: ToolbarProps) {
     <header className="toolbar">
       <div className="brand" aria-label="MAT Image Viewer">
         <span className="brand-mark"><Images size={19} /></span>
-        <span><strong>MAT Image Viewer</strong><small>Browser Workbench</small></span>
+        <span><strong>MAT Image Viewer</strong><small>Browser Workbench · v{__APP_VERSION__}</small></span>
       </div>
       <div className="toolbar-group" aria-label="文件操作">
         <button className="button button-primary" onClick={() => fileInput.current?.click()} title="打开 .mat 文件 (Ctrl+O)">

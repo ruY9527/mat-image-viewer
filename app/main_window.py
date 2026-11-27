@@ -44,7 +44,7 @@ from utils import image_utils
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(config.APP_NAME)
+        self.setWindowTitle(f"{config.APP_NAME} v{config.APP_VERSION}")
         self.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
 
         self.settings = ViewerSettings()

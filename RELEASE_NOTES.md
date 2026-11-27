@@ -1,3 +1,110 @@
+# MAT Image Viewer v1.1.0
+
+第二个正式发布版本 —— 在 v1.0.0 桌面版基础上，新增**纯浏览器网页版**，并对解析、
+显示与交互链路做了一轮缺陷修复与性能优化。
+
+- 在线使用：<https://ruy9527.github.io/mat-image-viewer/>
+- 系统要求：Windows 10 / 11（64 位）；网页版需 Chrome / Edge / Firefox 等现代浏览器
+
+## 下载与使用
+
+| 文件 | 说明 |
+|---|---|
+| `MATImageViewer-v1.1.0-win64.zip` | Windows 11 x64 绿色版，解压后双击 `MATImageViewer.exe` 即可运行，无需安装 Python |
+
+网页版无需下载，直接访问上方在线地址即可，文件只在本地浏览器内解析，不产生任何上传。
+
+## 本版新增：网页版
+
+### 数据读取
+- MATLAB **v5** 自行解析：标准元素与 Small Data Element、zlib `miCOMPRESSED` 压缩、
+  大端 / 小端、列优先转行优先
+- MATLAB **v7.3（HDF5）** 递归遍历 Group，任意深度的数值数据集都以完整路径作为变量名
+- 复数变量支持幅值 / 相位 / 实部 / 虚部显示；`struct` / `cell` 内的数值字段同样可读
+- 解析在 Web Worker 中后台执行，界面不阻塞
+
+### 图像显示
+- 与桌面版一致的维度判断（AUTO / HWC / CHW）、Single Band 与 RGB Composite
+- 归一化 Min-Max / Percentile / None，RGB 三通道**逐通道独立归一化**
+- Colormap：gray / viridis / plasma / inferno / magma / jet
+- Resize 采用半像素中心模型，缩小显示时坐标反算仍精确对应原始像素
+- 缩放范围 2% ~ 6400%，缩小时抗锯齿、放大时保持像素锐利
+
+### 交互与分析
+- Pixel Inspector 悬停实时更新，RGB 模式通道标签显示为 `R[n]` / `G[n]` / `B[n]`
+- 右键点击画布直接追加光谱采样点，支持多点光谱对比
+- Cine 循环播放波段、Colorbar 展示归一化区间
+- 快捷键：`Ctrl+O` 打开、`Ctrl+Shift+O` 文件夹、`F` / `0` 适应窗口、`1` 实际像素、
+  `+` / `-` 缩放、`←` / `→` 切换波段、`PgUp` / `PgDn` 切换文件、`空格` Cine、
+  `Ctrl+S` 导出、`Ctrl+C` 复制、`Esc` 取消
+
+### 导出
+- PNG / JPEG / WebP 单图导出、系统剪贴板复制
+- 多变量批量 ZIP 打包导出
+
+### 内存管理
+- 字节级 LRU 缓存（默认 512 MiB），v7.3 文件按原始字节计入常驻
+- 多文件读取按序逐份进行，不会一次性把所有文件读入内存
+- 单个文件超过 300 MB 时提示改用桌面版
+
+## 本版修复
+
+### 桌面版
+- 解析 / 归一化 / 渲染链路边界加固：`NaN` / `Inf` 安全统计、极值稳定、
+  CHW / HWC 切换不再残留旧状态
+- 图像缓存与统计缓存一致性修正，文件 LRU 命中路径统一
+- 补充 pytest 单元测试与性能缓存一致性用例
+
+### 网页版
+- 修复 h5wasm 在 Node / CI 环境写入宿主文件系统根目录导致的构建失败，
+  改为写入系统临时目录，并保证异常路径下临时文件被清理
+- 修复 RGB 三通道数值被误判为复数的问题，复数值改由独立字段展示
+- 修复窄波段数据 RGB 三通道被压成同一值时画面退化为灰度的问题，
+  改为按通道数自动初始化互不相同的默认波段
+- 修复自动适应窗口的竞态：切换文件 / 变量时可靠触发一次 fit，参数微调不再重置视图
+- `web/.gitignore` 补充测试产物目录，避免误提交
+
+## 桌面版核心功能（沿用 v1.0.0）
+
+- 打开单个 `.mat` 文件或文件夹批量浏览，支持递归搜索子目录
+- 变量树展示 Shape / dtype / 统计量，自动过滤 `__header__` 等 MATLAB 元数据
+- 二维灰度（PAN）、多光谱（MSI）、高光谱（HSI）数据可视化
+- Band 滑块与数字框同步；RGB Composite 自选三个波段合成
+- 归一化 Min-Max / Percentile（2%~98%）/ None，六种 Colormap，三种 Resize 插值
+- 滚轮缩放（0.1x ~ 10x）、拖动平移、双击 Fit
+- Pixel Inspector 实时像素值，右键弹出光谱曲线
+- 保存图片（`Ctrl+S`）：PNG / JPG / BMP / TIFF，所见即所得
+
+## 技术栈
+
+- 桌面版：Python 3.12.14 · PySide6 · NumPy · SciPy · h5py · Matplotlib · OpenCV · PyInstaller
+- 网页版：React 18 · TypeScript · Vite · Zustand · h5wasm · fflate
+
+桌面版架构分层 `GUI → Controller → Core`，网页版 `Component → Store → Core → Web Worker`；
+两端动态显示参数分别由 `ViewerSettings` 与 `settings` 状态统一管理。
+
+## 源码运行
+
+桌面版：
+
+```bash
+pip install -r requirements.txt
+python main.py
+```
+
+网页版：
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+详见 [USAGE.md](USAGE.md)（使用说明）、[BUILD.md](BUILD.md)（打包说明）与
+[web/README.md](web/README.md)（网页版说明）。
+
+---
+
 # MAT Image Viewer v1.0.0
 
 首个正式发布版本 —— 运行在 Windows 11 上的科研 `.mat` 图像查看桌面应用。
