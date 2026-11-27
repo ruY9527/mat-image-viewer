@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { parseMatV73 } from '../src/core/matV73Parser';
 import reference from './python_reference.json';
@@ -91,8 +91,8 @@ describe('MAT v7.3 / HDF5 按需解析', () => {
       expect(removed.length).toBe(2);
       const tempRoot = tmpdir();
       for (const target of written) {
-        expect(target.startsWith(tempRoot)).toBe(true);
-        expect(target.startsWith('/')).toBe(false);
+        expect(dirname(target)).toBe(tempRoot);
+        expect(dirname(target)).not.toBe('/');
         expect(basename(target)).toMatch(/^mat-image-\d+-\d+\.mat$/);
       }
       // 写入与删除必须成对，避免临时文件残留。
