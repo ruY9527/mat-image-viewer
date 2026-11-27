@@ -75,34 +75,49 @@ class ImageController:
     # 像素查询 / 光谱
     # ----------------------------------------------------------
 
-    def pixel_info(self, x: int, y: int) -> str:
-        """Pixel Inspector 文本"""
+    def map_display_to_source(self, x: int, y: int) -> tuple[int, int]:
+        """将 Resize 后的显示坐标映射到原始 HWC 坐标并限制边界。"""
         if self._result is None or x < 0 or y < 0:
+            return -1, -1
+        render_h, render_w = self._result.image.shape[:2]
+        orig_h, orig_w = self._result.hwc.shape[:2]
+        if min(render_h, render_w, orig_h, orig_w) <= 0:
+            return -1, -1
+        src_x = int(x * orig_w / render_w)
+        src_y = int(y * orig_h / render_h)
+        src_x = max(0, min(orig_w - 1, src_x))
+        src_y = max(0, min(orig_h - 1, src_y))
+        return src_x, src_y
+
+    def pixel_info(self, x: int, y: int) -> str:
+        """Pixel Inspector 文本，坐标与取值始终对应原始数据。"""
+        x_src, y_src = self.map_display_to_source(x, y)
+        if x_src < 0:
             return ""
         hwc = self._result.hwc
-        h, w = hwc.shape[:2]
-        if not (0 <= x < w and 0 <= y < h):
-            return ""
+        display = f"  (disp: {x},{y})" if (x_src, y_src) != (x, y) else ""
 
         if self._result.is_rgb:
             r, g, b = self._result.bands_used
-            values = hwc[y, x, [r, g, b]]
+            values = hwc[y_src, x_src, [r, g, b]]
             return (
-                f"X={x}  Y={y}  "
+                f"X={x_src}  Y={y_src}{display}  "
                 f"R[{r}]={values[0]:.4g}  G[{g}]={values[1]:.4g}  B[{b}]={values[2]:.4g}"
             )
         band = self._result.band
-        value = hwc[y, x, band]
+        value = hwc[y_src, x_src, band]
         if self._result.channels > 1:
-            return f"X={x}  Y={y}  Band={band}  Value={float(value):.6g}"
-        return f"X={x}  Y={y}  Value={float(value):.6g}"
+            return (
+                f"X={x_src}  Y={y_src}{display}  "
+                f"Band={band}  Value={float(value):.6g}"
+            )
+        return f"X={x_src}  Y={y_src}{display}  Value={float(value):.6g}"
 
     def spectrum_at(self, x: int, y: int) -> np.ndarray | None:
-        """返回 (x, y) 像素的光谱曲线；非多波段数据返回 None"""
+        """返回显示坐标对应原始像素的光谱；非多波段数据返回 None"""
         if self._result is None or self._result.channels < 2:
             return None
-        hwc = self._result.hwc
-        h, w = hwc.shape[:2]
-        if not (0 <= x < w and 0 <= y < h):
+        x_src, y_src = self.map_display_to_source(x, y)
+        if x_src < 0:
             return None
-        return hwc[y, x, :].astype(np.float64)
+        return self._result.hwc[y_src, x_src, :].astype(np.float64)

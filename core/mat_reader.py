@@ -70,23 +70,47 @@ class MatReader:
         return MatFile(path=path, variables=variables, format="hdf5")
 
     def _collect_hdf5_datasets(self, group, prefix: str, variables: list):
+        """只收集 HDF5 元数据，数据读取延迟到 MatVariable.data。"""
+        source_path = Path(group.file.filename)
         for key in group.keys():
             if key == config.HDF5_REFS_GROUP:
                 continue
             item = group[key]
             name = f"{prefix}{key}"
             if isinstance(item, h5py.Dataset):
-                array = np.asarray(item)
-                if not np.issubdtype(array.dtype, np.number):
+                if not np.issubdtype(item.dtype, np.number):
                     continue
-                # HDF5 中 MATLAB 数组按列优先存储，需要反转轴顺序
-                if array.ndim >= 2:
-                    array = np.transpose(array, axes=tuple(reversed(range(array.ndim))))
+                shape = tuple(item.shape)
+                if item.ndim >= 2:
+                    shape = tuple(reversed(shape))
                 if config.AUTO_SQUEEZE:
-                    array = np.squeeze(array)
-                variables.append(MatVariable(name=name, data=array))
+                    shape = tuple(size for size in shape if size != 1)
+                variables.append(
+                    MatVariable(
+                        name=name,
+                        shape=shape,
+                        dtype=str(item.dtype),
+                        loader=self._make_hdf5_loader(source_path, item.name),
+                    )
+                )
             elif isinstance(item, h5py.Group):
                 self._collect_hdf5_datasets(item, name + "/", variables)
+
+    @staticmethod
+    def _make_hdf5_loader(path: Path, dataset_path: str):
+        """创建独立打开文件的加载器，避免持有已关闭的 h5py 对象。"""
+
+        def load_dataset() -> np.ndarray:
+            with h5py.File(str(path), "r") as h5:
+                array = np.asarray(h5[dataset_path])
+            # HDF5 中 MATLAB 数组按列优先存储，需要反转轴顺序
+            if array.ndim >= 2:
+                array = np.transpose(array, axes=tuple(reversed(range(array.ndim))))
+            if config.AUTO_SQUEEZE:
+                array = np.squeeze(array)
+            return array
+
+        return load_dataset
 
     # ----------------------------------------------------------
 

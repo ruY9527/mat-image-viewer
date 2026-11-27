@@ -3,7 +3,7 @@
 所有控件修改统一写入 ViewerSettings 并发出 settings_changed 信号。
 """
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -32,6 +32,10 @@ class ParameterPanel(QScrollArea):
         self.settings = settings
         self._channels = 1
         self._updating = False
+        self._band_timer = QTimer(self)
+        self._band_timer.setSingleShot(True)
+        self._band_timer.setInterval(config.BAND_RENDER_DEBOUNCE_MS)
+        self._band_timer.timeout.connect(self._flush_band_change)
 
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -117,12 +121,10 @@ class ParameterPanel(QScrollArea):
     def _build_normalize_group(self) -> QGroupBox:
         group = QGroupBox("Normalization")
         form = QFormLayout(group)
-        self.chk_normalize = QCheckBox("Enable")
-        self.chk_normalize.toggled.connect(self._on_changed)
         self.combo_norm_mode = QComboBox()
         self.combo_norm_mode.addItems(config.NORMALIZE_MODES)
+        self.combo_norm_mode.setToolTip("NONE 关闭归一化；RGB 模式下逐通道独立处理")
         self.combo_norm_mode.currentTextChanged.connect(self._on_changed)
-        form.addRow(self.chk_normalize)
         form.addRow("Mode", self.combo_norm_mode)
         return group
 
@@ -172,8 +174,9 @@ class ParameterPanel(QScrollArea):
             self.spin_r.setValue(s.red_band)
             self.spin_g.setValue(s.green_band)
             self.spin_b.setValue(s.blue_band)
-            self.chk_normalize.setChecked(s.normalize)
-            self.combo_norm_mode.setCurrentText(s.normalize_mode)
+            self.combo_norm_mode.setCurrentText(
+                s.normalize_mode if s.normalize else "NONE"
+            )
             self.combo_colormap.setCurrentText(s.colormap)
             self.chk_resize.setChecked(s.auto_resize)
             self.spin_width.setValue(s.output_width)
@@ -194,10 +197,8 @@ class ParameterPanel(QScrollArea):
         s.red_band = self.spin_r.value()
         s.green_band = self.spin_g.value()
         s.blue_band = self.spin_b.value()
-        s.normalize = self.chk_normalize.isChecked()
         s.normalize_mode = self.combo_norm_mode.currentText()
-        if not s.normalize:
-            s.normalize_mode = "NONE"
+        s.normalize = s.normalize_mode != "NONE"
         s.colormap = self.combo_colormap.currentText()
         s.auto_resize = self.chk_resize.isChecked()
         s.output_width = self.spin_width.value()
@@ -209,7 +210,16 @@ class ParameterPanel(QScrollArea):
     # ==========================================================
 
     def set_channel_count(self, channels: int):
-        """切换变量后更新各波段控件的范围"""
+        """切换变量后更新范围、采用默认波段，并触发一次渲染。"""
+        self.update_channel_count(channels, reset_band=True)
+        self._on_changed()
+
+    def update_channel_count(self, channels: int, reset_band: bool = False):
+        """同步维度模式对应的波段范围，不递归发出设置变更信号。
+
+        维度切换时保留并 clamp 当前波段；新变量可选择恢复默认波段。
+        """
+        self._band_timer.stop()
         self._channels = max(1, channels)
         max_band = self._channels - 1
 
@@ -220,22 +230,22 @@ class ParameterPanel(QScrollArea):
             for spin in (self.spin_r, self.spin_g, self.spin_b):
                 spin.setRange(0, max_band)
 
-            if config.AUTO_BAND:
-                band = self._channels // 2
-                self.band_slider.setValue(band)
+            if reset_band:
+                band = self._channels // 2 if config.AUTO_BAND else config.BAND_INDEX
+                self.band_slider.setValue(min(band, max_band))
+                self.spin_r.setValue(min(config.RED_BAND, max_band))
+                self.spin_g.setValue(min(config.GREEN_BAND, max_band))
+                self.spin_b.setValue(min(config.BLUE_BAND, max_band))
             else:
-                self.band_slider.setValue(
-                    min(config.BAND_INDEX, max_band)
-                )
-            self.spin_r.setValue(min(config.RED_BAND, max_band))
-            self.spin_g.setValue(min(config.GREEN_BAND, max_band))
-            self.spin_b.setValue(min(config.BLUE_BAND, max_band))
+                self.band_slider.setValue(min(self.band_slider.value(), max_band))
+                for spin in (self.spin_r, self.spin_g, self.spin_b):
+                    spin.setValue(min(spin.value(), max_band))
+            self._update_mode_enabled()
         finally:
             self._updating = False
 
-        self._update_mode_enabled()
+        self._write_settings()
         self._update_band_label()
-        self._on_changed()
 
     def has_enough_channels_for_rgb(self) -> bool:
         return self._channels >= 3
@@ -249,12 +259,22 @@ class ParameterPanel(QScrollArea):
         self._on_changed()
 
     def _on_band_changed(self):
+        if self._updating:
+            return
         self._update_band_label()
-        self._on_changed()
+        self._write_settings()
+        # 拖动期间仅更新控件，停止拖动后再请求一次重渲染
+        self._band_timer.start()
+
+    def _flush_band_change(self):
+        if not self._updating:
+            self._write_settings()
+            self.settings_changed.emit()
 
     def _on_changed(self, *args):
         if self._updating:
             return
+        self._band_timer.stop()
         self._write_settings()
         self.settings_changed.emit()
 

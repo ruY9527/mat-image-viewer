@@ -48,7 +48,19 @@ mat-image-viewer/
 
 架构分层: `GUI → Controller → Core → NumPy / SciPy / h5py`
 
-## 快速开始
+## 网页版（纯浏览器端）
+
+`web/` 提供独立的 React + TypeScript 在线版本，支持 MAT v5 / v7.3、HWC / CHW、RGB 合成、光谱对比、Cine 播放和图像 / ZIP 导出。用户文件只在本机浏览器和 Web Worker 中处理，零后端、零上传。
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+生产验证使用 `npm run test` 与 `npm run build`。GitHub Pages 工作流位于 `.github/workflows/deploy-web.yml`；在仓库 **Settings → Pages** 将 Source 设为 **GitHub Actions** 后即可部署，发布地址为 `https://ruy9527.github.io/mat-image-viewer/`。详见 [网页版说明](web/README.md)。
+
+## 桌面版快速开始
 
 ```bash
 pip install -r requirements.txt

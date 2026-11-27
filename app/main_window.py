@@ -12,10 +12,12 @@ GUI 只负责参数修改与结果展示，
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QSplitter,
@@ -29,6 +31,7 @@ from app.controllers.image_controller import ImageController
 from app.dialogs.settings_dialog import SettingsDialog
 from app.dialogs.spectrum_dialog import SpectrumDialog
 from app.widgets.file_browser import FileBrowser
+from app.workers.file_loader import FileLoadWorker
 from app.widgets.image_viewer import ImageViewer
 from app.widgets.info_panel import InfoPanel
 from app.widgets.parameter_panel import ParameterPanel
@@ -45,7 +48,15 @@ class MainWindow(QMainWindow):
         self.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
 
         self.settings = ViewerSettings()
-        self.file_controller = FileController()
+        self._pending_fit = False
+        self._load_request_id = 0
+        self._loading = False
+        self._workers = {}
+        self.cache_status_label = QLabel()
+        self.statusBar().addPermanentWidget(self.cache_status_label)
+        self.file_controller = FileController(
+            on_cache_changed=self._on_cache_changed
+        )
         self.image_controller = ImageController(self.settings)
 
         self._build_actions()
@@ -77,6 +88,9 @@ class MainWindow(QMainWindow):
         self.action_settings = QAction("设置", self)
         self.action_settings.triggered.connect(self._open_settings_dialog)
 
+        self.action_clear_cache = QAction("清理缓存", self)
+        self.action_clear_cache.triggered.connect(self.clear_file_cache)
+
         toolbar = self.addToolBar("主工具栏")
         toolbar.setMovable(False)
         toolbar.addAction(self.action_open_file)
@@ -86,6 +100,7 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.action_fit)
         toolbar.addSeparator()
         toolbar.addAction(self.action_settings)
+        toolbar.addAction(self.action_clear_cache)
 
     def _build_layout(self):
         # 左侧: 文件列表 + 变量树
@@ -144,20 +159,83 @@ class MainWindow(QMainWindow):
         self.file_browser.set_files(files)
 
     def load_mat_file(self, path: str):
-        try:
-            mat_file = self.file_controller.load(path)
-        except Exception as exc:
-            QMessageBox.critical(
-                self, "读取失败", self.file_controller.error_text(exc)
-            )
+        """启动后台读取；每次新选择递增编号，忽略过期完成事件。"""
+        self._load_request_id += 1
+        request_id = self._load_request_id
+        cached = self.file_controller.cached(path)
+        if cached is not None:
+            # 缓存命中仍走统一完成路径，保持首次 Fit 与状态栏行为一致。
+            self._on_file_loaded(request_id, cached)
             return
+
+        self._set_loading(True)
+        self.statusBar().showMessage(f"正在加载 {Path(path).name} …")
+        worker = FileLoadWorker(path, request_id)
+        worker.signals.loaded.connect(self._on_file_loaded)
+        worker.signals.failed.connect(self._on_file_failed)
+        self._workers[request_id] = worker
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_file_loaded(self, request_id: int, mat_file):
+        self._workers.pop(request_id, None)
+        if request_id != self._load_request_id:
+            return
+        self._set_loading(False)
+        self.file_controller.remember(mat_file.path, mat_file)
         self.image_controller.set_mat_file(mat_file)
-        self.info_panel.update_info({"file": Path(path).name})
+        self._pending_fit = False
+        self.image_viewer.clear()
+        self.info_panel.clear()
+        self.info_panel.update_info({"file": mat_file.path.name})
         self.variable_panel.set_mat_file(mat_file)
         self.statusBar().showMessage(
-            f"已加载 {Path(path).name}  ({mat_file.format} 格式，"
+            f"已加载 {mat_file.path.name}  ({mat_file.format} 格式，"
             f"{len(mat_file.variables)} 个变量)"
         )
+
+    def _on_file_failed(self, request_id: int, error_type: str, message: str):
+        self._workers.pop(request_id, None)
+        if request_id != self._load_request_id:
+            return
+        self._set_loading(False)
+        # 失败时保留当前图像、参数与文件变量状态
+        self.statusBar().showMessage(f"读取失败: {message}")
+        QMessageBox.critical(self, "读取失败", f"{error_type}: {message}")
+
+    def _set_loading(self, loading: bool):
+        if loading != self._loading:
+            if loading:
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            else:
+                QApplication.restoreOverrideCursor()
+            self._loading = loading
+        for widget in (
+            self.file_browser,
+            self.variable_panel,
+            self.parameter_panel,
+            self.action_settings,
+            self.action_clear_cache,
+        ):
+            widget.setEnabled(not loading)
+
+    def _on_cache_changed(self, size_bytes: int):
+        info = self.file_controller.cache_info()
+        size_mb = size_bytes / (1024 * 1024)
+        self.cache_status_label.setText(
+            f"缓存 {size_mb:.1f} MB | {info['count']}/{info['max_items']} 文件"
+        )
+
+    def clear_file_cache(self):
+        self.file_controller.clear_cache()
+        self.statusBar().showMessage("文件缓存已释放")
+
+    def closeEvent(self, event):
+        # 关闭期间到达的结果不再更新界面；短暂等待避免工作线程访问退出资源。
+        self._load_request_id += 1
+        self._set_loading(False)
+        self._workers.clear()
+        QThreadPool.globalInstance().waitForDone(3000)
+        super().closeEvent(event)
 
     # ==========================================================
     # 变量选择与渲染
@@ -170,16 +248,21 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "变量错误", str(exc))
             return
 
+        self._pending_fit = True
         channels = self.image_controller.channel_count()
         # set_channel_count 会触发 settings_changed → refresh_render
         self.parameter_panel.set_channel_count(channels)
         self.info_panel.update_info(
             {"variable": name, "shape": variable.shape, "dtype": variable.dtype}
         )
+        # v7.3 数据在首次选择变量时才加载，此时更新真实缓存占用
+        self.file_controller.refresh_cache()
 
     def refresh_render(self):
         if self.image_controller.variable is None:
             return
+        channels = self.image_controller.channel_count()
+        self.parameter_panel.update_channel_count(channels, reset_band=False)
         try:
             result = self.image_controller.render()
         except DimensionError as exc:
@@ -189,7 +272,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"渲染失败: {exc}")
             return
 
-        self.image_viewer.set_image(result.image, self.settings.colormap)
+        if self._pending_fit:
+            self.image_viewer.show_image(result.image, self.settings.colormap)
+            self._pending_fit = False
+        else:
+            self.image_viewer.set_image(result.image, self.settings.colormap)
 
         band_text = (
             f"R{result.bands_used[0]}/G{result.bands_used[1]}/B{result.bands_used[2]}"
@@ -277,7 +364,8 @@ class MainWindow(QMainWindow):
         spectrum = self.image_controller.spectrum_at(x, y)
         if spectrum is None:
             return
-        dialog = SpectrumDialog(spectrum, x, y, self)
+        x_src, y_src = self.image_controller.map_display_to_source(x, y)
+        dialog = SpectrumDialog(spectrum, x_src, y_src, self)
         dialog.exec()
 
     def _open_settings_dialog(self):

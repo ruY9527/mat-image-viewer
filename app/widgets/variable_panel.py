@@ -40,8 +40,16 @@ class VariablePanel(QWidget):
                 item.setToolTip(0, f"Shape: {info['shape']} (非图像数据)")
             self.tree.addTopLevelItem(item)
 
-        if self.tree.topLevelItemCount() > 0:
-            self.tree.setCurrentItem(self.tree.topLevelItem(0))
+        first_image = next(
+            (
+                self.tree.topLevelItem(index)
+                for index in range(self.tree.topLevelItemCount())
+                if not self.tree.topLevelItem(index).isDisabled()
+            ),
+            None,
+        )
+        if first_image is not None:
+            self.tree.setCurrentItem(first_image)
 
     def clear(self):
         self.tree.clear()

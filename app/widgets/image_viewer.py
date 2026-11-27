@@ -10,7 +10,7 @@
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtGui import QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView
 
 import config
@@ -56,6 +56,12 @@ class ImageViewer(QGraphicsView):
         """更新显示图像并重置为适应窗口（切换变量/文件时使用）"""
         self.set_image(image, colormap)
         self.fit()
+
+    def clear(self):
+        """清空图像，避免无可显示变量时残留上一幅图。"""
+        self._pixmap_item.setPixmap(QPixmap())
+        self._image_size = (0, 0)
+        self._scene.setSceneRect(self._pixmap_item.boundingRect())
 
     # ----------------------------------------------------------
     # 缩放

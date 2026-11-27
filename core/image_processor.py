@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from core.dimension_detector import DimensionDetector
+from core.mat_parser import MatParser
 from core.normalizer import Normalizer
 from core.rgb_composer import RGBComposer
 from models.viewer_settings import ViewerSettings
@@ -42,23 +43,57 @@ class ImageProcessor:
         self._detector = DimensionDetector()
         self._normalizer = Normalizer()
         self._composer = RGBComposer()
+        self._data_ref: np.ndarray | None = None
+        self._hwc_key: tuple[int, str] | None = None
+        self._hwc_value: tuple[np.ndarray, str, dict] | None = None
+        self._render_key: tuple | None = None
+        self._render_result: RenderResult | None = None
 
     def render(self, data: np.ndarray, settings: ViewerSettings) -> RenderResult:
-        hwc, layout = self._detector.to_hwc(np.squeeze(data), settings.dimension_mode)
-        channels = hwc.shape[2]
+        data_key = (id(data), settings.dimension_mode)
+        if data_key != self._hwc_key or self._data_ref is not data:
+            hwc, layout = self._detector.to_hwc(
+                np.squeeze(data), settings.dimension_mode
+            )
+            self._data_ref = data
+            self._hwc_key = data_key
+            self._hwc_value = (hwc, layout, self._statistics(hwc))
+            self._render_key = None
+            self._render_result = None
+        hwc, layout, stats = self._hwc_value
 
+        render_key = (
+            data_key,
+            settings.display_mode,
+            settings.band_index,
+            settings.red_band,
+            settings.green_band,
+            settings.blue_band,
+            settings.normalize,
+            settings.normalize_mode,
+            settings.auto_resize,
+            settings.output_width,
+            settings.output_height,
+            settings.interpolation,
+        )
+        if render_key == self._render_key and self._render_result is not None:
+            return self._render_result
+
+        channels = hwc.shape[2]
         if settings.display_mode == "RGB" and channels >= 3:
             image, band, bands_used, is_rgb = self._render_rgb(hwc, settings)
         else:
             image, band, bands_used, is_rgb = self._render_single(hwc, settings)
 
         if settings.normalize and settings.normalize_mode != Normalizer.MODE_NONE:
-            image = self._normalizer.normalize(image, settings.normalize_mode)
+            image = self._normalizer.normalize(
+                image, settings.normalize_mode, per_channel=is_rgb
+            )
 
         if settings.auto_resize:
             image = self._resize(image, settings)
 
-        return RenderResult(
+        self._render_result = RenderResult(
             image=image,
             is_rgb=is_rgb,
             layout=layout,
@@ -66,8 +101,10 @@ class ImageProcessor:
             band=band,
             bands_used=bands_used,
             channels=channels,
-            stats=self._statistics(hwc),
+            stats=stats,
         )
+        self._render_key = render_key
+        return self._render_result
 
     # ----------------------------------------------------------
 
@@ -81,15 +118,8 @@ class ImageProcessor:
         r = int(np.clip(settings.red_band, 0, channels - 1))
         g = int(np.clip(settings.green_band, 0, channels - 1))
         b = int(np.clip(settings.blue_band, 0, channels - 1))
+        # 仅组装原始浮点通道；归一化由 render() 按设置统一执行一次。
         rgb = self._composer.compose(hwc, r, g, b).astype(np.float64)
-        # 对 RGB 三通道分别归一化，避免亮通道压制暗通道
-        for c in range(3):
-            channel = rgb[:, :, c]
-            lo, hi = float(channel.min()), float(channel.max())
-            if hi - lo > 1e-12:
-                rgb[:, :, c] = (channel - lo) / (hi - lo)
-            else:
-                rgb[:, :, c] = 0.0
         return rgb, -1, (r, g, b), True
 
     @staticmethod
@@ -108,13 +138,7 @@ class ImageProcessor:
 
     @staticmethod
     def _statistics(data: np.ndarray) -> dict:
-        arr = data.astype(np.float64)
-        return {
-            "min": float(arr.min()),
-            "max": float(arr.max()),
-            "mean": float(arr.mean()),
-            "std": float(arr.std()),
-        }
+        return MatParser.statistics(data)
 
     def channel_count(self, data: np.ndarray, mode: str = "AUTO") -> int:
         return self._detector.channel_count(np.squeeze(data).shape, mode)

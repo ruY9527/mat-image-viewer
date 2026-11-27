@@ -11,6 +11,10 @@ DEFAULT_PATH = r"D:\Dataset"
 MAT_EXTENSION = ".mat"
 RECURSIVE_SEARCH = False
 
+# 文件 LRU：同时限制文件数与实际已加载数据字节数
+FILE_CACHE_MAX_ITEMS = 20
+FILE_CACHE_MAX_MB = 1024
+
 
 # ============================================================
 # MAT 数据参数
@@ -18,6 +22,8 @@ RECURSIVE_SEARCH = False
 
 IGNORE_MAT_METADATA = True
 AUTO_SQUEEZE = True
+# 统计分块大小（元素数），临时掩码与有限值副本只保留单块
+STATS_CHUNK_SIZE = 1024 * 1024
 
 # MATLAB 自动生成的元数据键
 MAT_METADATA_KEYS = ("__header__", "__version__", "__globals__")
@@ -41,6 +47,7 @@ DIMENSION_MODES = ("AUTO", "HWC", "CHW")
 
 BAND_INDEX = 15
 AUTO_BAND = True
+BAND_RENDER_DEBOUNCE_MS = 20
 
 
 # ============================================================
