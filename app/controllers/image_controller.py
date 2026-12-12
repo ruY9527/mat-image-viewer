@@ -8,6 +8,11 @@ import numpy as np
 
 from core.dimension_detector import DimensionError
 from core.image_processor import ImageProcessor, RenderResult
+from core.spectrum_analyzer import (
+    detect_wavelength_candidates,
+    extract_point_spectrum,
+    extract_roi_spectrum,
+)
 from models.mat_file import MatFile
 from models.mat_variable import MatVariable
 from models.viewer_settings import ViewerSettings
@@ -106,12 +111,22 @@ class ImageController:
             )
         band = self._result.band
         value = hwc[y_src, x_src, band]
+        suffix = ""
+        if self._result.raw_hwc is not None and not self._result.is_rgb:
+            raw = self._result.raw_hwc[y_src, x_src, band]
+            suffix = (
+                f"  Z={float(np.real(raw)):.4g}{float(np.imag(raw)):+.4g}i"
+                f"  [{self._result.complex_mode}={float(value):.6g}]"
+            )
         if self._result.channels > 1:
             return (
                 f"X={x_src}  Y={y_src}{display}  "
-                f"Band={band}  Value={float(value):.6g}"
+                f"Band={band}  Value={float(value):.6g}{suffix}"
             )
-        return f"X={x_src}  Y={y_src}{display}  Value={float(value):.6g}"
+        return (
+            f"X={x_src}  Y={y_src}{display}  "
+            f"Value={float(value):.6g}{suffix}"
+        )
 
     def spectrum_at(self, x: int, y: int) -> np.ndarray | None:
         """返回显示坐标对应原始像素的光谱；非多波段数据返回 None"""
@@ -121,3 +136,35 @@ class ImageController:
         if x_src < 0:
             return None
         return self._result.hwc[y_src, x_src, :].astype(np.float64)
+
+    # ----------------------------------------------------------
+    # 光谱 / 波长
+    # ----------------------------------------------------------
+
+    def point_spectrum(self, x_src: int, y_src: int) -> np.ndarray | None:
+        if self._result is None:
+            return None
+        return extract_point_spectrum(self._result.hwc, x_src, y_src)
+
+    def roi_spectrum(self, x0: int, y0: int, x1: int, y1: int) -> dict | None:
+        if self._result is None:
+            return None
+        return extract_roi_spectrum(self._result.hwc, x0, y0, x1, y1)
+
+    def current_band_data(self) -> np.ndarray | None:
+        """当前显示波段的原始 HWC 数据，供直方图与自动区间填充。"""
+        if self._result is None:
+            return None
+        if self._result.is_rgb:
+            r, g, b = self._result.bands_used
+            return np.concatenate([
+                self._result.hwc[..., index].ravel() for index in (r, g, b)
+            ])
+        return self._result.hwc[..., self._result.band]
+
+    def wavelength_candidates(self):
+        if self._mat_file is None:
+            return []
+        return detect_wavelength_candidates(
+            self._mat_file, max(1, self.channel_count())
+        )

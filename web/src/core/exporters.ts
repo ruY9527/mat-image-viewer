@@ -280,6 +280,136 @@ export function spectrumChartToCanvas(
   return canvas;
 }
 
+export interface SpectrumChartSeries {
+  label: string;
+  mean: ArrayLike<number>;
+  std?: ArrayLike<number> | null;
+  color: string;
+}
+
+/** ROI/多点光谱图 → 高分辨率 Canvas（PNG 导出用，dpr 默认 2x）。 */
+export function spectraChartToCanvas(
+  series: SpectrumChartSeries[],
+  wavelengths: ArrayLike<number> | null = null,
+  width = 900,
+  height = 420,
+  dpr = 2,
+): HTMLCanvasElement {
+  if (typeof document === 'undefined') throw new Error('当前环境没有 DOM，无法创建光谱图画布');
+  const canvas = document.createElement('canvas');
+  const scale = Math.max(1, Math.min(4, dpr));
+  canvas.width = Math.trunc(width * scale);
+  canvas.height = Math.trunc(height * scale);
+  const context = canvas2d(canvas);
+  context.scale(scale, scale);
+  const plot = { left: 62, right: width - 24, top: 58, bottom: height - 48 };
+  const values = series.flatMap((item) => Array.from(item.mean).filter(Number.isFinite));
+  const withStd = series.flatMap((item) => item.std
+    ? Array.from(item.mean, (value, index) => {
+      const deviation = Number(item.std![index]);
+      return Number.isFinite(deviation) ? [value - deviation, value + deviation] : [value];
+    }).flat()
+    : []);
+  const all = [...values, ...withStd].filter(Number.isFinite);
+  let yMin = all.length ? Math.min(...all) : 0;
+  let yMax = all.length ? Math.max(...all) : 1;
+  if (yMin === yMax) { yMin -= 1; yMax += 1; }
+  const padding = (yMax - yMin) * 0.06;
+  yMin -= padding;
+  yMax += padding;
+  const length = Math.max(1, ...series.map((item) => item.mean.length));
+  const axisValue = (index: number) => (
+    wavelengths && index < wavelengths.length ? Number(wavelengths[index]) : index
+  );
+  const xFor = (index: number) => plot.left + (
+    length <= 1 ? 0.5 : index / (length - 1)
+  ) * (plot.right - plot.left);
+  const yFor = (value: number) => plot.bottom - (value - yMin) / (yMax - yMin) * (plot.bottom - plot.top);
+
+  context.fillStyle = '#10151d';
+  context.fillRect(0, 0, width, height);
+  context.font = '12px system-ui, sans-serif';
+  context.textBaseline = 'middle';
+  for (let tick = 0; tick <= 5; tick += 1) {
+    const ratio = tick / 5;
+    const y = plot.bottom - ratio * (plot.bottom - plot.top);
+    context.strokeStyle = '#293340';
+    context.beginPath();
+    context.moveTo(plot.left, y);
+    context.lineTo(plot.right, y);
+    context.stroke();
+    context.fillStyle = '#aebdca';
+    context.textAlign = 'right';
+    context.fillText((yMin + ratio * (yMax - yMin)).toPrecision(4), plot.left - 9, y);
+  }
+  const xTicks = Math.min(6, length);
+  for (let tick = 0; tick < xTicks; tick += 1) {
+    const index = xTicks <= 1 ? 0 : Math.round(tick * (length - 1) / (xTicks - 1));
+    const x = xFor(index);
+    context.strokeStyle = '#202a36';
+    context.beginPath();
+    context.moveTo(x, plot.top);
+    context.lineTo(x, plot.bottom);
+    context.stroke();
+    context.fillStyle = '#aebdca';
+    context.textAlign = 'center';
+    context.fillText(axisValue(index).toPrecision(5), x, plot.bottom + 20);
+  }
+  context.strokeStyle = '#657486';
+  context.strokeRect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+  context.fillStyle = '#aebdca';
+  context.textAlign = 'center';
+  context.fillText(wavelengths ? 'Wavelength' : 'Band Index', (plot.left + plot.right) / 2, height - 15);
+
+  for (const item of series) {
+    if (item.std) {
+      context.fillStyle = `${item.color}33`;
+      context.beginPath();
+      let started = false;
+      for (let index = 0; index < item.mean.length; index += 1) {
+        const value = Number(item.mean[index]);
+        const deviation = Number(item.std[index] ?? Number.NaN);
+        if (!Number.isFinite(value) || !Number.isFinite(deviation)) continue;
+        const x = xFor(index);
+        if (!started) { context.moveTo(x, yFor(value - deviation)); started = true; }
+        else context.lineTo(x, yFor(value - deviation));
+      }
+      for (let index = item.mean.length - 1; index >= 0; index -= 1) {
+        const value = Number(item.mean[index]);
+        const deviation = Number(item.std[index] ?? Number.NaN);
+        if (!Number.isFinite(value) || !Number.isFinite(deviation)) continue;
+        context.lineTo(xFor(index), yFor(value + deviation));
+      }
+      context.closePath();
+      context.fill();
+    }
+    context.strokeStyle = item.color;
+    context.lineWidth = 1.6;
+    context.beginPath();
+    let drawing = false;
+    for (let index = 0; index < item.mean.length; index += 1) {
+      const value = Number(item.mean[index]);
+      if (!Number.isFinite(value)) { drawing = false; continue; }
+      const x = xFor(index);
+      const y = yFor(value);
+      if (!drawing) context.moveTo(x, y); else context.lineTo(x, y);
+      drawing = true;
+    }
+    context.stroke();
+  }
+
+  context.textAlign = 'left';
+  series.forEach((item, index) => {
+    const legendX = plot.left + (index % 3) * 210;
+    const legendY = 24 + Math.floor(index / 3) * 18;
+    context.fillStyle = item.color;
+    context.fillRect(legendX, legendY - 4, 12, 3);
+    context.fillStyle = '#aebdca';
+    context.fillText(item.label, legendX + 18, legendY, 180);
+  });
+  return canvas;
+}
+
 function isDisplayable(variable: MatVariable): boolean {
   const shape = squeezeShape(variable.shape);
   return (shape.length === 2 || shape.length === 3)

@@ -2,7 +2,7 @@ import type { MatVariable, Statistics } from '../types/mat';
 import type { ViewerSettings } from '../types/settings';
 import { getColormapLut } from './colormaps';
 import { HwcView, type Layout } from './dimensionDetector';
-import { normalizeBand, normalizeRgb } from './normalizer';
+import { applyGamma, normalizeBand, normalizeRgb } from './normalizer';
 import { resizeRaster, type RasterPlane } from './resizer';
 import { composeRgb } from './rgbComposer';
 import { computeBandStatistics, computeViewStatistics } from './statistics';
@@ -19,22 +19,25 @@ export interface RenderResult {
   sourceHeight: number;
 }
 
-function applyComplexMode(view: HwcView, settings: ViewerSettings): HwcView {
-  if (!view.imag || settings.complex_mode === 'REAL') {
-    return settings.complex_mode === 'REAL'
-      ? new HwcView(view.data, view.shape, view.mode)
-      : view;
+export function applyComplexMode(
+  view: HwcView,
+  mode: ViewerSettings['complex_mode'],
+): HwcView {
+  if (!view.imag || mode === 'REAL') {
+    return mode === 'REAL' ? new HwcView(view.data, view.shape, view.mode) : view;
   }
   const output = new Float64Array(view.data.length);
   for (let index = 0; index < output.length; index += 1) {
-    const raw = view.data[index];
+    const raw: number | bigint = view.data[index];
     const real = typeof raw === 'bigint' ? Number(raw) : raw;
     const imaginary = view.imag[index];
-    output[index] = settings.complex_mode === 'IMAG'
+    output[index] = mode === 'IMAG'
       ? imaginary
-      : settings.complex_mode === 'PHASE'
+      : mode === 'PHASE'
         ? Math.atan2(imaginary, real)
-        : Math.hypot(real, imaginary);
+        : mode === 'LOG_MAGNITUDE'
+          ? Math.log1p(Math.hypot(real, imaginary))
+          : Math.hypot(real, imaginary);
   }
   return new HwcView(output, view.shape, view.mode);
 }
@@ -101,7 +104,7 @@ export class ImageProcessor {
     const viewKey = `${settings.dimension_mode}:${settings.complex_mode}`;
     if (this.source !== variable || this.viewKey !== viewKey || !this.cachedView || !this.cachedStats) {
       const rawView = HwcView.fromVariable(variable, settings.dimension_mode);
-      this.cachedView = applyComplexMode(rawView, settings);
+      this.cachedView = applyComplexMode(rawView, settings.complex_mode);
       this.cachedStats = computeViewStatistics(this.cachedView);
       this.source = variable;
       this.viewKey = viewKey;
@@ -114,6 +117,7 @@ export class ImageProcessor {
       viewKey, settings.display_mode, settings.band_index, settings.red_band,
       settings.green_band, settings.blue_band, settings.normalize,
       settings.normalize_mode, settings.percentileLow, settings.percentileHigh,
+      settings.manualMin, settings.manualMax, settings.gamma,
       settings.auto_resize, settings.output_width, settings.output_height,
       settings.interpolation,
     ].join(':');
@@ -126,7 +130,7 @@ export class ImageProcessor {
       const composed = composeRgb(view, settings.red_band, settings.green_band, settings.blue_band);
       bandsUsed = composed.bandsUsed;
       const channels = settings.normalize && settings.normalize_mode !== 'NONE'
-        ? normalizeRgb(composed.channels, settings.normalize_mode, settings.percentileLow, settings.percentileHigh)
+        ? normalizeRgb(composed.channels, settings.normalize_mode, settings.percentileLow, settings.percentileHigh, settings.manualMin, settings.manualMax)
         : composed.channels;
       const data = new Float64Array(view.width * view.height * 3);
       for (let pixel = 0; pixel < view.width * view.height; pixel += 1) {
@@ -140,10 +144,13 @@ export class ImageProcessor {
       bandsUsed = [band];
       const source = view.band(band);
       const data = settings.normalize && settings.normalize_mode !== 'NONE'
-        ? normalizeBand(source, settings.normalize_mode, settings.percentileLow, settings.percentileHigh)
+        ? normalizeBand(source, settings.normalize_mode, settings.percentileLow, settings.percentileHigh, settings.manualMin, settings.manualMax)
         : source;
       raster = { data, width: view.width, height: view.height, channels: 1 };
     }
+
+    // Gamma 在归一化之后、Resize/Colormap 之前执行（与桌面版一致）。
+    raster = { ...raster, data: applyGamma(raster.data, settings.gamma) };
 
     if (settings.auto_resize) {
       raster = resizeRaster(raster, settings.output_width, settings.output_height, settings.interpolation);

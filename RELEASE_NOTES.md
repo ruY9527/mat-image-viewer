@@ -1,3 +1,49 @@
+# MAT Image Viewer v1.2.0
+
+第三个正式发布版本 —— 桌面版与网页版能力全面对齐，新增双图联动对比、交互式直方图 / 手动拉伸与 ROI 光谱分析。
+
+- 在线使用：<https://ruy9527.github.io/mat-image-viewer/>
+- 系统要求：Windows 10 / 11（64 位）；网页版需 Chrome / Edge / Firefox 等现代浏览器
+
+## 下载与使用
+
+| 文件 | 说明 |
+|---|---|
+| `MATImageViewer-v1.2.0-win64.zip` | Windows 11 x64 绿色版，解压后双击 `MATImageViewer.exe` 即可运行，无需安装 Python |
+
+## 本版新增
+
+### 桌面版能力对齐（P1）
+
+- 支持命令行传入 `.mat` 文件 / 文件夹并自动打开，窗口拖放打开
+- 显示偏好由 QSettings 持久化，设置对话框增加「恢复默认设置」
+- 高频快捷键：`←/→` 或 `[` / `]` 切波段、`PgUp/PgDn` 切文件、`Space` Cine 播放、`Ctrl+C` 复制图像（含 Colorbar）
+- `struct` / `cell` 数值变量递归展开为路径变量；复数支持 MAGNITUDE / LOG_MAGNITUDE / PHASE / REAL / IMAG 投影
+- Colorbar、Cine 波段轮播、非模态多点光谱窗口
+
+### 双图联动对比（P0）
+
+- 并排 / 卷帘 / 残差热力图三种模式，联动缩放与平移、共享或独立拉伸
+- PSNR / SSIM / RMSE / MAE / SAM / ERGAS 指标面板；双端纯计算层与对照单测确保数值语义一致
+- 支持交换 A/B 源，形状不匹配与非有限值安全降级
+
+### 直方图增强与 ROI 光谱（P2）
+
+- 256-bin 实时直方图（单波段或 RGB 三通道叠加、Log Y、拉伸区间红线）
+- 归一化新增 `MANUAL` 模式与手动 Min/Max、自定义百分位与快捷档、Gamma 0.20~3.00、RGB 波段预设
+- ROI 矩形框选平均光谱 ±1 std 阴影带；自动识别 `wavelength` / `wl` 等 1D 波长向量并支持手动切换
+- 光谱结果导出 CSV（含波长列与标准差列）、SVG（矢量）、PNG（网页版 2x DPR / 桌面版 300 DPI）
+- 桌面版新增「框选 ROI」工具，网页版支持 `Shift` + 拖拽框选并在画布叠加矩形
+
+### 兼容与安全
+
+- 全部新增计算对 `NaN` / `±Inf`、常量图、反向/越界 ROI 安全；无新增重型依赖
+- `core/`、`models/`、`utils/` 与 `web/src/core/` 继续保持纯计算层，不依赖 GUI / React；Qt 图像转换下沉到 `app/utils/qt_image.py`
+- PyInstaller spec 在保留 DLL 过滤逻辑的前提下排除环境中多余 Qt 绑定，避免多套 Qt 同时被收集导致打包中断；修正 ICU 过滤：保留 Qt6Core 实际依赖的 `icu*73.dll`，仅排除会遮蔽系统 API 的无后缀 DLL
+- 验收：`python -m pytest -v` 88 项通过；`cd web && npm run test && npm run build` 104 项通过且构建成功
+
+---
+
 # MAT Image Viewer v1.1.0
 
 第二个正式发布版本 —— 在 v1.0.0 桌面版基础上，新增**纯浏览器网页版**，并对解析、

@@ -1,12 +1,18 @@
 import { useEffect, useId, useState } from 'react';
 import { COLORMAP_NAMES } from '../core/colormaps';
 import { channelCount } from '../core/dimensionDetector';
+import { defaultRgbBands, getRgbPresets } from '../core/rgbComposer';
+import { HistogramPanel } from './HistogramPanel';
 import { useViewerStore } from '../store/viewerStore';
 import type {
   ComplexMode,
   DimensionMode,
   NormalizeMode,
 } from '../types/settings';
+
+const PERCENTILE_PRESETS: ReadonlyArray<readonly [number, number]> = [
+  [1, 99], [2, 98], [0.5, 99.5],
+];
 
 interface NumberInputProps {
   id: string;
@@ -142,14 +148,22 @@ export function ParameterPanel() {
   const bandDisabled = loading || !currentVariable || rgbActive;
   const rgbFieldDisabled = loading || !rgbActive || !rgbAvailable;
   const percentileDisabled = loading || settings.normalize_mode !== 'PERCENTILE';
+  const manualDisabled = loading || settings.normalize_mode !== 'MANUAL';
   const lowMax = Math.max(0, Math.min(99.9, settings.percentileHigh - 0.1));
   const highMin = Math.min(100, Math.max(0.1, settings.percentileLow + 0.1));
+  const rgbPresets = getRgbPresets(channels);
+  const currentRgbPreset = Object.entries(rgbPresets).find(([, bands]) => (
+    bands !== null && bands[0] === settings.red_band
+    && bands[1] === settings.green_band && bands[2] === settings.blue_band
+  ))?.[0] ?? 'AUTO';
 
   return (
     <section className="panel" aria-labelledby="parameter-panel-title" aria-busy={loading}>
       <div className="panel-section">
         <h2 className="panel-title" id="parameter-panel-title">显示参数</h2>
       </div>
+
+      <HistogramPanel />
 
       <div className="panel-section">
         <div className="field">
@@ -251,6 +265,26 @@ export function ParameterPanel() {
           disabled={rgbFieldDisabled}
           onValueChange={(blue_band) => updateSettings({ blue_band })}
         />
+        <div className="field">
+          <label htmlFor={`${id}-rgb-preset`}>RGB 预设</label>
+          <select
+            className="select"
+            id={`${id}-rgb-preset`}
+            value={currentRgbPreset}
+            disabled={rgbFieldDisabled}
+            onChange={(event) => {
+              const bands = rgbPresets[event.target.value];
+              const resolved = bands ?? defaultRgbBands(channels);
+              updateSettings({
+                red_band: resolved[0], green_band: resolved[1], blue_band: resolved[2],
+              });
+            }}
+          >
+            {Object.keys(rgbPresets).map((name) => (
+              <option value={name} key={name}>{name}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
       <div className="panel-section">
@@ -269,6 +303,7 @@ export function ParameterPanel() {
           >
             <option value="MIN_MAX">最小值 / 最大值</option>
             <option value="PERCENTILE">百分位拉伸</option>
+            <option value="MANUAL">手动 Min / Max</option>
             <option value="NONE">不归一化</option>
           </select>
         </div>
@@ -293,6 +328,65 @@ export function ParameterPanel() {
             disabled={percentileDisabled}
             onValueChange={(percentileHigh) => updateSettings({ percentileHigh })}
           />
+        </div>
+        <div className="field">
+          <span className="field-label">百分位快捷档</span>
+          <div className="segmented" role="group" aria-label="百分位快捷档">
+            {PERCENTILE_PRESETS.map(([low, high]) => (
+              <button
+                type="button"
+                key={`${low}-${high}`}
+                className="button button-secondary"
+                disabled={percentileDisabled}
+                onClick={() => updateSettings({ percentileLow: low, percentileHigh: high })}
+              >
+                {low}%–{high}%
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="field-row">
+          <NumberInput
+            id={`${id}-manual-min`}
+            label="手动 Min"
+            value={settings.manualMin ?? 0}
+            min={-1e12}
+            max={1e12}
+            step={0.1}
+            disabled={manualDisabled}
+            onValueChange={(manualMin) => updateSettings({ manualMin })}
+          />
+          <NumberInput
+            id={`${id}-manual-max`}
+            label="手动 Max"
+            value={settings.manualMax ?? 1}
+            min={-1e12}
+            max={1e12}
+            step={0.1}
+            disabled={manualDisabled}
+            onValueChange={(manualMax) => updateSettings({ manualMax })}
+          />
+        </div>
+        <div className="field">
+          <div className="field-row">
+            <label htmlFor={`${id}-gamma`}>Gamma</label>
+            <output htmlFor={`${id}-gamma`}>{settings.gamma.toFixed(2)}</output>
+          </div>
+          <input
+            className="range"
+            id={`${id}-gamma`}
+            type="range"
+            min={0.2}
+            max={3}
+            step={0.05}
+            value={settings.gamma}
+            onChange={(event) => updateSettings({ gamma: Number(event.target.value) })}
+          />
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => updateSettings({ gamma: 1 })}
+          >重置 Gamma</button>
         </div>
 
         <div className="field">

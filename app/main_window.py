@@ -12,24 +12,39 @@ GUI 只负责参数修改与结果展示，
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThreadPool
-from PySide6.QtGui import QAction, QKeySequence
+import numpy as np
+from PySide6.QtCore import QMimeData, Qt, QSettings, QThreadPool
+from PySide6.QtGui import (
+    QAction,
+    QDragEnterEvent,
+    QDropEvent,
+    QGuiApplication,
+    QKeySequence,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
+    QSpinBox,
     QSplitter,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 import config
+from app.controllers.compare_controller import CompareController
 from app.controllers.file_controller import FileController
 from app.controllers.image_controller import ImageController
 from app.dialogs.settings_dialog import SettingsDialog
 from app.dialogs.spectrum_dialog import SpectrumDialog
+from app.widgets.compare_panel import ComparePanel
+from app.widgets.colorbar_widget import ColorbarWidget, compose_colorbar
+from app.widgets.compare_viewer import CompareViewer
 from app.widgets.file_browser import FileBrowser
 from app.workers.file_loader import FileLoadWorker
 from app.widgets.image_viewer import ImageViewer
@@ -37,32 +52,113 @@ from app.widgets.info_panel import InfoPanel
 from app.widgets.parameter_panel import ParameterPanel
 from app.widgets.variable_panel import VariablePanel
 from core.dimension_detector import DimensionError
+from core.normalizer import Normalizer
 from models.viewer_settings import ViewerSettings
-from utils import image_utils
+from app.utils import qt_image as image_utils
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, startup_paths: list | None = None):
         super().__init__()
         self.setWindowTitle(f"{config.APP_NAME} v{config.APP_VERSION}")
         self.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
 
         self.settings = ViewerSettings()
+        self._settings_store = QSettings("mat-image-viewer", "MATImageViewer")
         self._pending_fit = False
         self._load_request_id = 0
         self._loading = False
         self._workers = {}
+        self._cine_timer = None  # Stage 3 使用；提前占位避免重复初始化
+        self._spectra = []       # Stage 3 多点光谱；提前占位
         self.cache_status_label = QLabel()
         self.statusBar().addPermanentWidget(self.cache_status_label)
         self.file_controller = FileController(
             on_cache_changed=self._on_cache_changed
         )
+        self.file_controller.load_preferences(self._settings_store)
         self.image_controller = ImageController(self.settings)
+        self.compare_controller = CompareController(
+            self.settings,
+            self.file_controller.load,
+            lambda: self.image_controller.result,
+        )
+        self.spectrum_dialog = SpectrumDialog(self)
 
         self._build_actions()
         self._build_layout()
         self._connect_signals()
-        self.statusBar().showMessage("请打开 .mat 文件或文件夹")
+        self._restore_preferences()
+
+        if startup_paths:
+            self._open_paths(startup_paths)
+        else:
+            self.statusBar().showMessage("请打开 .mat 文件或文件夹")
+
+    # ==========================================================
+    # 拖拽打开
+    # ==========================================================
+
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        mime: QMimeData = event.mimeData()
+        if mime.hasUrls() and any(
+            self._is_openable_path(Path(url.toLocalFile()))
+            for url in mime.urls()
+        ):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event: QDropEvent):
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls()]
+        openable = [p for p in paths if self._is_openable_path(p)]
+        invalid = [p for p in paths if not self._is_openable_path(p)]
+        if openable:
+            self._open_paths(openable)
+            event.acceptProposedAction()
+        if invalid:
+            self.statusBar().showMessage(
+                f"已忽略 {len(invalid)} 个不支持的路径（仅接受 .mat 文件或文件夹）"
+            )
+
+    @staticmethod
+    def _is_openable_path(path: Path) -> bool:
+        return path.is_dir() or (
+            path.is_file() and path.suffix.lower() == ".mat"
+        )
+
+    def _open_paths(self, paths: list):
+        """CLI 参数与拖拽共用入口：展开目录、过滤文件并载入首个。"""
+        files = []
+        invalid = 0
+        recursive = config.RECURSIVE_SEARCH
+        for raw in paths:
+            path = Path(raw).expanduser()
+            if path.is_dir():
+                files.extend(self.file_controller.list_mat_files(path))
+            elif path.is_file() and path.suffix.lower() == ".mat":
+                files.append(path)
+            else:
+                invalid += 1
+        # 保序去重
+        seen = set()
+        unique_files = []
+        for path in files:
+            key = str(path.resolve())
+            if key not in seen:
+                seen.add(key)
+                unique_files.append(path)
+        if not unique_files:
+            if invalid:
+                self.statusBar().showMessage(
+                    f"未找到可打开的 .mat 文件（忽略 {invalid} 个无效路径）"
+                )
+            return
+        self.file_browser.set_files(unique_files)
+        if invalid:
+            self.statusBar().showMessage(
+                f"已载入 {len(unique_files)} 个文件，忽略 {invalid} 个无效路径"
+            )
 
     # ==========================================================
     # UI 构建
@@ -85,11 +181,39 @@ class MainWindow(QMainWindow):
         self.action_save.setShortcut(QKeySequence.StandardKey.Save)
         self.action_save.triggered.connect(self.save_image)
 
+        self.action_compare = QAction("对比模式", self)
+        self.action_compare.setShortcut("Shift+C")
+        self.action_compare.setCheckable(True)
+        self.action_compare.toggled.connect(self._on_compare_toggled)
+
+        self.action_roi = QAction("框选 ROI", self)
+        self.action_roi.setShortcut("R")
+        self.action_roi.setCheckable(True)
+        self.action_roi.setToolTip("开启后在图像上拖拽框选 ROI，生成平均光谱 ±1 std")
+        self.action_roi.toggled.connect(self._on_roi_toggled)
+
         self.action_settings = QAction("设置", self)
         self.action_settings.triggered.connect(self._open_settings_dialog)
 
         self.action_clear_cache = QAction("清理缓存", self)
         self.action_clear_cache.triggered.connect(self.clear_file_cache)
+
+        # 高频快捷键。输入框/数值框获得焦点时不触发，避免误改快捷键语义。
+        self._add_shortcut("复制图像", "Ctrl+C", self.copy_image)
+        self._add_shortcut("上一波段", "Left", lambda: self._step_band(-1))
+        self._add_shortcut("上一波段", "[", lambda: self._step_band(-1))
+        self._add_shortcut("下一波段", "Right", lambda: self._step_band(1))
+        self._add_shortcut("下一波段", "]", lambda: self._step_band(1))
+        self._add_shortcut("上一个文件", "PgUp", lambda: self._step_file(-1))
+        self._add_shortcut("下一个文件", "PgDown", lambda: self._step_file(1))
+        self._add_shortcut("1:1 缩放", "1", self.image_viewer_1to1)
+        self._add_shortcut("适应窗口", "0", self._fit_image)
+        self._add_shortcut("适应窗口", "F", self._fit_image)
+        self._add_shortcut("放大", "+", self.image_viewer_zoom_in)
+        self._add_shortcut("放大", "=", self.image_viewer_zoom_in)
+        self._add_shortcut("缩小", "-", self.image_viewer_zoom_out)
+        self._add_shortcut("播放波段", "Space", self._toggle_cine)
+        self._add_shortcut("停止播放", "Esc", self._stop_cine)
 
         toolbar = self.addToolBar("主工具栏")
         toolbar.setMovable(False)
@@ -98,6 +222,8 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         toolbar.addAction(self.action_save)
         toolbar.addAction(self.action_fit)
+        toolbar.addAction(self.action_compare)
+        toolbar.addAction(self.action_roi)
         toolbar.addSeparator()
         toolbar.addAction(self.action_settings)
         toolbar.addAction(self.action_clear_cache)
@@ -112,28 +238,37 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.file_browser, stretch=1)
         left_layout.addWidget(self.variable_panel, stretch=1)
 
-        # 中间: 图像显示
+        # 中间: 图像显示（普通视图 / 对比视图）
         self.image_viewer = ImageViewer()
+        self.compare_viewer = CompareViewer()
+        self.compare_viewer.hide()
+        self.colorbar = ColorbarWidget()
+        self.colorbar.hide()
 
-        # 右侧: 参数 + 信息
+        # 右侧: 参数 + 信息 + 对比控制
         self.parameter_panel = ParameterPanel(self.settings)
         self.info_panel = InfoPanel()
+        self.compare_panel = ComparePanel(self.settings)
+        self.compare_panel.hide()
         right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.addWidget(self.parameter_panel, stretch=3)
         right_layout.addWidget(self.info_panel, stretch=2)
+        right_layout.addWidget(self.compare_panel, stretch=3)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(left)
-        splitter.addWidget(self.image_viewer)
-        splitter.addWidget(right)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 0)
-        splitter.setSizes([260, 860, 280])
+        self._splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._splitter.addWidget(left)
+        self._splitter.addWidget(self.image_viewer)
+        self._splitter.addWidget(self.compare_viewer)
+        self._splitter.addWidget(self.colorbar)
+        self._splitter.addWidget(right)
+        self._splitter.setStretchFactor(0, 0)
+        self._splitter.setStretchFactor(1, 1)
+        self._splitter.setStretchFactor(2, 0)
+        self._splitter.setSizes([260, 860, 280])
 
-        self.setCentralWidget(splitter)
+        self.setCentralWidget(self._splitter)
 
     def _connect_signals(self):
         self.file_browser.file_selected.connect(self.load_mat_file)
@@ -141,6 +276,98 @@ class MainWindow(QMainWindow):
         self.parameter_panel.settings_changed.connect(self.refresh_render)
         self.image_viewer.pixel_hovered.connect(self._show_pixel_info)
         self.image_viewer.pixel_clicked.connect(self._show_spectrum)
+        self.image_viewer.roi_selected.connect(self._on_roi_selected)
+        self.parameter_panel.auto_range_requested.connect(self._auto_fill_manual_range)
+        self.compare_panel.source_selected.connect(self._on_compare_source)
+        self.compare_panel.mode_changed.connect(self._on_compare_mode)
+        self.compare_panel.options_changed.connect(self._on_compare_options)
+        self.compare_panel.swap_requested.connect(self._swap_compare_sources)
+        self.spectrum_dialog.finished.connect(self._on_spectrum_closed)
+        self.parameter_panel.cine_toggled.connect(self._on_cine_toggled)
+        self.parameter_panel.cine_fps_changed.connect(self._on_cine_fps_changed)
+
+    # ==========================================================
+    # 用户偏好持久化
+    # ==========================================================
+
+    def _restore_preferences(self):
+        """恢复窗口几何、Splitter 比例与常用显示偏好。"""
+        store = self._settings_store
+        geometry = store.value("window/geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        state = store.value("window/splitter_state")
+        if state is not None:
+            self._splitter.restoreState(state)
+
+        s = self.settings
+        s.dimension_mode = store.value(
+            "display/dimension_mode", s.dimension_mode, type=str
+        )
+        s.colormap = store.value("display/colormap", s.colormap, type=str)
+        s.normalize_mode = store.value(
+            "display/normalize_mode", s.normalize_mode, type=str
+        )
+        s.percentile_low = float(
+            store.value(
+                "display/percentile_low", s.percentile_low, type=float
+            )
+        )
+        s.percentile_high = float(
+            store.value(
+                "display/percentile_high", s.percentile_high, type=float
+            )
+        )
+        s.gamma = float(store.value("display/gamma", s.gamma, type=float))
+        for key, attribute in (
+            ("display/manual_min", "manual_min"),
+            ("display/manual_max", "manual_max"),
+        ):
+            stored = store.value(key)
+            if stored is not None:
+                try:
+                    setattr(s, attribute, float(stored))
+                except (TypeError, ValueError):
+                    pass
+        s.complex_mode = store.value(
+            "display/complex_mode", s.complex_mode, type=str
+        )
+        s.interpolation = store.value(
+            "display/interpolation", s.interpolation, type=str
+        )
+        s.show_colorbar = bool(
+            store.value("display/show_colorbar", s.show_colorbar, type=bool)
+        )
+        self.parameter_panel.sync_from_settings()
+        self.parameter_panel.set_channel_count(
+            max(1, self.image_controller.channel_count())
+        )
+
+    def _save_preferences(self):
+        store = self._settings_store
+        store.setValue("window/geometry", self.saveGeometry())
+        store.setValue("window/splitter_state", self._splitter.saveState())
+
+        s = self.settings
+        store.setValue("display/dimension_mode", s.dimension_mode)
+        store.setValue("display/colormap", s.colormap)
+        store.setValue("display/normalize_mode", s.normalize_mode)
+        store.setValue("display/percentile_low", s.percentile_low)
+        store.setValue("display/percentile_high", s.percentile_high)
+        store.setValue("display/gamma", s.gamma)
+        for key, value in (
+            ("display/manual_min", s.manual_min),
+            ("display/manual_max", s.manual_max),
+        ):
+            if value is None:
+                store.remove(key)
+            else:
+                store.setValue(key, value)
+        store.setValue("display/complex_mode", s.complex_mode)
+        store.setValue("display/interpolation", s.interpolation)
+        store.setValue("display/show_colorbar", s.show_colorbar)
+        self.file_controller.save_preferences(store)
+        store.sync()
 
     # ==========================================================
     # 文件加载
@@ -181,10 +408,15 @@ class MainWindow(QMainWindow):
         if request_id != self._load_request_id:
             return
         self._set_loading(False)
+        self._stop_cine()
         self.file_controller.remember(mat_file.path, mat_file)
         self.image_controller.set_mat_file(mat_file)
         self._pending_fit = False
         self.image_viewer.clear()
+        self.spectrum_dialog.clear_points()
+        self.image_viewer.set_markers([])
+        self.image_viewer.set_roi_rects([])
+        self.parameter_panel.set_histogram(None)
         self.info_panel.clear()
         self.info_panel.update_info({"file": mat_file.path.name})
         self.variable_panel.set_mat_file(mat_file)
@@ -232,9 +464,11 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         # 关闭期间到达的结果不再更新界面；短暂等待避免工作线程访问退出资源。
         self._load_request_id += 1
+        self._stop_cine()
         self._set_loading(False)
         self._workers.clear()
         QThreadPool.globalInstance().waitForDone(3000)
+        self._save_preferences()
         super().closeEvent(event)
 
     # ==========================================================
@@ -242,6 +476,10 @@ class MainWindow(QMainWindow):
     # ==========================================================
 
     def select_variable(self, name: str):
+        self._stop_cine()
+        self.spectrum_dialog.clear_points()
+        self.image_viewer.set_markers([])
+        self.image_viewer.set_roi_rects([])
         try:
             variable = self.image_controller.select_variable(name)
         except Exception as exc:
@@ -249,9 +487,15 @@ class MainWindow(QMainWindow):
             return
 
         self._pending_fit = True
+        # 复数投影控件仅对复数变量可见（读取 data 与后续 channel_count 共用缓存）
+        self.parameter_panel.set_complex_enabled(np.iscomplexobj(variable.data))
         channels = self.image_controller.channel_count()
         # set_channel_count 会触发 settings_changed → refresh_render
         self.parameter_panel.set_channel_count(channels)
+        # 自动波长轴：同文件中名称/长度匹配的 1D 变量；多候选时可在光谱窗口下拉切换。
+        self.spectrum_dialog.set_wavelength_candidates(
+            self.image_controller.wavelength_candidates()
+        )
         self.info_panel.update_info(
             {"variable": name, "shape": variable.shape, "dtype": variable.dtype}
         )
@@ -271,6 +515,20 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.statusBar().showMessage(f"渲染失败: {exc}")
             return
+
+        if result.is_rgb:
+            self._stop_cine()
+
+        show_colorbar = self.settings.show_colorbar and not result.is_rgb
+        self.colorbar.setVisible(show_colorbar)
+        if show_colorbar:
+            self.colorbar.set_range(result.display_range, self.settings.colormap)
+
+        band_data = self.image_controller.current_band_data()
+        self.parameter_panel.set_histogram(
+            Normalizer.compute_histogram(band_data) if band_data is not None else None,
+            result.display_range,
+        )
 
         if self._pending_fit:
             self.image_viewer.show_image(result.image, self.settings.colormap)
@@ -301,12 +559,228 @@ class MainWindow(QMainWindow):
             f"Min {result.stats['min']:.4g} | Max {result.stats['max']:.4g} | "
             f"Band {band_text}"
         )
+        self.compare_controller.invalidate()
+        self._refresh_compare()
+
+    # ==========================================================
+    # 双图对比
+    # ==========================================================
+
+    def _on_compare_toggled(self, enabled: bool):
+        self.settings.compare_enabled = enabled
+        if enabled:
+            self.image_viewer.hide()
+            self.compare_viewer.show()
+            self.compare_panel.show()
+            paths = [
+                self.file_browser.list.item(index).data(0x0100)
+                for index in range(self.file_browser.list.count())
+            ]
+            self.compare_panel.set_files(paths)
+            mat_file = self.image_controller.mat_file
+            if mat_file is not None and self.compare_controller.secondary_result is None:
+                names = [variable.name for variable in mat_file.image_variables()]
+                current = (
+                    self.image_controller.variable.name
+                    if self.image_controller.variable is not None else None
+                )
+                index = names.index(current) if current in names else -1
+                if len(names) > 1 and index + 1 < len(names):
+                    self._on_compare_source(str(mat_file.path), names[index + 1])
+        else:
+            self.compare_viewer.hide()
+            self.compare_panel.hide()
+            self.image_viewer.show()
+        self._refresh_compare()
+
+    def _on_compare_source(self, path: str, name: str):
+        if not path:
+            return
+        if not name:
+            try:
+                mat_file = self.file_controller.load(path)
+            except Exception as exc:
+                self.statusBar().showMessage(f"对比源读取失败: {exc}")
+                return
+            names = [variable.name for variable in mat_file.image_variables()]
+            self.compare_panel.combo_variable.blockSignals(True)
+            self.compare_panel.set_variables(names)
+            self.compare_panel.combo_variable.blockSignals(False)
+            if names:
+                self._on_compare_source(path, names[0])
+            return
+        try:
+            self.compare_controller.select_secondary(path, name)
+        except Exception as exc:
+            self.statusBar().showMessage(f"对比源加载失败: {exc}")
+            return
+        self._refresh_compare()
+
+    def _on_compare_mode(self, mode: str):
+        self.settings.compare_mode = mode
+        self.compare_viewer.set_mode(mode)
+        self._refresh_compare()
+
+    def _on_compare_options(self):
+        self.compare_controller.invalidate()
+        self._refresh_compare()
+
+    def _refresh_compare(self):
+        if not self.settings.compare_enabled:
+            return
+        if self.compare_controller.secondary_result is None:
+            self.compare_viewer.clear()
+            self.compare_panel.set_metrics("")
+            return
+        try:
+            image_a, image_b, diff = self.compare_controller.display_pair()
+            self.compare_viewer.set_images(
+                image_a, image_b, diff, self.settings.colormap
+            )
+        except Exception as exc:
+            self.statusBar().showMessage(f"对比渲染失败: {exc}")
+        self.compare_panel.set_metrics(self.compare_controller.metrics_text())
+
+    def _swap_compare_sources(self):
+        primary_file = self.image_controller.mat_file
+        primary_variable = self.image_controller.variable
+        secondary_path = self.compare_controller.secondary_path
+        secondary_name = self.compare_controller.secondary_variable_name
+        if not (
+            primary_file and primary_variable and secondary_path and secondary_name
+        ):
+            return
+        try:
+            self.compare_controller.select_secondary(
+                primary_file.path, primary_variable.name
+            )
+            mat_file_b = self.file_controller.load(secondary_path)
+            self._load_request_id += 1
+            self._on_file_loaded(self._load_request_id, mat_file_b)
+            self.select_variable(secondary_name)
+        except Exception as exc:
+            self.statusBar().showMessage(f"交换 A/B 失败: {exc}")
+
+    # ==========================================================
+    # 快捷键处理
+    # ==========================================================
+
+    def _add_shortcut(self, text: str, key: str, slot):
+        action = QAction(text, self)
+        action.setShortcut(QKeySequence(key))
+        action.triggered.connect(slot)
+        self.addAction(action)
+        return action
+
+    @staticmethod
+    def _typing_in_widget() -> bool:
+        widget = QApplication.focusWidget()
+        return isinstance(widget, (QLineEdit, QTextEdit, QSpinBox))
+
+    def _current_export_pixmap(self) -> QPixmap:
+        """当前渲染结果的 QPixmap；开启 Colorbar 时合成到导出图右侧。"""
+        result = self.image_controller.result
+        if result is None:
+            return QPixmap()
+        pixmap = image_utils.ndarray_to_pixmap(result.image, self.settings.colormap)
+        if self.settings.show_colorbar and not result.is_rgb:
+            pixmap = compose_colorbar(
+                pixmap, result.display_range, self.settings.colormap
+            )
+        return pixmap
+
+    def copy_image(self):
+        if self._typing_in_widget():
+            return
+        pixmap = self._current_export_pixmap()
+        if pixmap.isNull():
+            self.statusBar().showMessage("当前没有可复制的图像")
+            return
+        QGuiApplication.clipboard().setPixmap(pixmap)
+        self.statusBar().showMessage("已复制当前图像到剪贴板")
+
+    def _step_band(self, delta: int):
+        if self._typing_in_widget():
+            return
+        if self.parameter_panel.step_band(delta):
+            self.statusBar().showMessage(
+                f"波段 {self.settings.band_index} / "
+                f"{max(0, self.image_controller.channel_count() - 1)}"
+            )
+
+    def _step_file(self, delta: int):
+        if self._typing_in_widget():
+            return
+        self.file_browser.step_file(delta)
+
+    def image_viewer_1to1(self):
+        if self._typing_in_widget():
+            return
+        self.image_viewer.reset_zoom()
+
+    def image_viewer_zoom_in(self):
+        if self._typing_in_widget():
+            return
+        self.image_viewer.zoom_in()
+
+    def image_viewer_zoom_out(self):
+        if self._typing_in_widget():
+            return
+        self.image_viewer.zoom_out()
+
+    def _toggle_cine(self):
+        if self._typing_in_widget():
+            return
+        self.parameter_panel.btn_cine.toggle()
+
+    def _on_cine_toggled(self, active: bool):
+        if not active:
+            self._stop_cine()
+            return
+        result = self.image_controller.result
+        if result is None or result.is_rgb or result.channels < 2:
+            self.parameter_panel.stop_cine()
+            self.statusBar().showMessage("当前变量不支持 Cine 波段轮播")
+            return
+        if self._cine_timer is None:
+            from PySide6.QtCore import QTimer
+
+            self._cine_timer = QTimer(self)
+            self._cine_timer.timeout.connect(self._cine_step)
+        self._cine_timer.start(max(10, int(1000 / self.parameter_panel.cine_fps)))
+        self.statusBar().showMessage(f"Cine 轮播中 ({self.parameter_panel.cine_fps} FPS)")
+
+    def _on_cine_fps_changed(self, _fps: int):
+        if self._cine_timer is not None and self._cine_timer.isActive():
+            self._cine_timer.setInterval(max(10, int(1000 / self.parameter_panel.cine_fps)))
+
+    def _cine_step(self):
+        result = self.image_controller.result
+        if result is None or result.is_rgb or result.channels < 2:
+            self._stop_cine()
+            return
+        next_band = self.settings.band_index + 1
+        if next_band >= result.channels:
+            if not self.parameter_panel.cine_loop:
+                self._stop_cine()
+                return
+            next_band = 0
+        self.parameter_panel.set_band(next_band)
+
+    def _stop_cine(self):
+        timer = self._cine_timer
+        if timer is not None and timer.isActive():
+            timer.stop()
+        if hasattr(self, "parameter_panel"):
+            self.parameter_panel.stop_cine()
 
     # ==========================================================
     # 图像交互
     # ==========================================================
 
     def _fit_image(self):
+        if self._typing_in_widget():
+            return
         self.image_viewer.fit()
 
     # ----------------------------------------------------------
@@ -331,7 +805,9 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            image_utils.save_image(result.image, path, self.settings.colormap)
+            pixmap = self._current_export_pixmap()
+            if not pixmap.save(str(path)):
+                raise IOError(f"图片保存失败: {path}")
         except Exception as exc:
             QMessageBox.critical(self, "保存失败", str(exc))
             return
@@ -365,8 +841,57 @@ class MainWindow(QMainWindow):
         if spectrum is None:
             return
         x_src, y_src = self.image_controller.map_display_to_source(x, y)
-        dialog = SpectrumDialog(spectrum, x_src, y_src, self)
-        dialog.exec()
+        if not self.spectrum_dialog.add_point(spectrum, x_src, y_src):
+            self.statusBar().showMessage("最多同时对比 12 个采样点")
+            return
+        self.spectrum_dialog.show()
+        self.spectrum_dialog.raise_()
+        self.image_viewer.set_markers(self.spectrum_dialog.markers)
+        self.image_viewer.set_roi_rects(self.spectrum_dialog.roi_rects)
+
+    def _on_spectrum_closed(self):
+        self.image_viewer.set_markers([])
+        self.image_viewer.set_roi_rects([])
+
+    def _on_roi_toggled(self, enabled: bool):
+        self.image_viewer.set_roi_mode(enabled)
+        self.statusBar().showMessage(
+            "ROI 框选模式：在图像上按住左键拖拽矩形" if enabled
+            else "已退出 ROI 框选模式"
+        )
+
+    def _on_roi_selected(self, x0: int, y0: int, x1: int, y1: int):
+        """显示坐标 → 原图坐标，提取 ROI 均值/标准差并绘制阴影带。"""
+        sx0, sy0 = self.image_controller.map_display_to_source(x0, y0)
+        sx1, sy1 = self.image_controller.map_display_to_source(x1, y1)
+        if sx0 < 0 or sx1 < 0:
+            return
+        roi = self.image_controller.roi_spectrum(sx0, sy0, sx1, sy1)
+        if roi is None:
+            return
+        if not self.spectrum_dialog.add_roi(
+            roi, sx0, sy0, sx1, sy1, display_rect=(x0, y0, x1, y1)
+        ):
+            self.statusBar().showMessage("光谱序列已达上限（12 条）")
+            return
+        self.spectrum_dialog.show()
+        self.spectrum_dialog.raise_()
+        self.image_viewer.set_roi_rects(self.spectrum_dialog.roi_rects)
+        self.statusBar().showMessage(
+            f"ROI {roi['width']}×{roi['height']} 已加入光谱图（±1 std）"
+        )
+
+    def _auto_fill_manual_range(self):
+        band_data = self.image_controller.current_band_data()
+        if band_data is None or band_data.size == 0:
+            self.statusBar().showMessage("暂无可统计的波段数据")
+            return
+        finite = band_data[np.isfinite(band_data)]
+        if finite.size == 0:
+            self.statusBar().showMessage("当前波段没有有限值，无法自动填充")
+            return
+        self.parameter_panel.set_manual_range(float(finite.min()), float(finite.max()))
+        self.statusBar().showMessage("已将当前波段 Min/Max 填入手动拉伸区间")
 
     def _open_settings_dialog(self):
         SettingsDialog(self).exec()

@@ -1,6 +1,6 @@
 """MAT 变量树面板"""
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from core.mat_parser import MatParser
@@ -23,31 +23,51 @@ class VariablePanel(QWidget):
         self.tree.currentItemChanged.connect(self._on_current_changed)
 
     def set_mat_file(self, mat_file: MatFile):
-        """展示 MatFile 中的变量列表"""
+        """展示 MatFile 中的变量列表；含 ``/`` 的变量按层级分组显示。"""
         self.tree.clear()
-        summary = MatParser.summarize(mat_file)
-        for info in summary:
+        nodes: dict[str, QTreeWidgetItem] = {}
+        first_image = None
+
+        for info in MatParser.summarize(mat_file):
+            full_name = info["name"]
+            parts = full_name.split("/")
+            parent = None
+            prefix = ""
+            for part in parts[:-1]:
+                prefix = f"{prefix}/{part}" if prefix else part
+                if prefix not in nodes:
+                    node = QTreeWidgetItem([part, ""])
+                    node.setFlags(node.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                    if parent is None:
+                        self.tree.addTopLevelItem(node)
+                    else:
+                        parent.addChild(node)
+                    nodes[prefix] = node
+                parent = nodes[prefix]
+
             shape_text = "×".join(str(s) for s in info["shape"]) or "scalar"
-            item = QTreeWidgetItem([info["name"], shape_text])
+            item = QTreeWidgetItem([parts[-1], shape_text])
+            # UserRole 保存完整路径，供 struct 分层节点正确选取变量。
+            item.setData(0, Qt.ItemDataRole.UserRole, full_name)
             item.setToolTip(
                 0,
+                f"Name: {full_name}\n"
                 f"Shape: {info['shape']}\n"
                 f"dtype: {info['dtype']}\n"
                 f"ndim: {info['ndim']}",
             )
             if not info["image_like"]:
                 item.setDisabled(True)
-                item.setToolTip(0, f"Shape: {info['shape']} (非图像数据)")
-            self.tree.addTopLevelItem(item)
+                item.setToolTip(0, f"{full_name}\nShape: {info['shape']} (非图像数据)")
+            elif first_image is None:
+                first_image = item
 
-        first_image = next(
-            (
-                self.tree.topLevelItem(index)
-                for index in range(self.tree.topLevelItemCount())
-                if not self.tree.topLevelItem(index).isDisabled()
-            ),
-            None,
-        )
+            if parent is None:
+                self.tree.addTopLevelItem(item)
+            else:
+                parent.addChild(item)
+
+        self.tree.expandAll()
         if first_image is not None:
             self.tree.setCurrentItem(first_image)
 
@@ -56,4 +76,5 @@ class VariablePanel(QWidget):
 
     def _on_current_changed(self, current, previous):
         if current is not None and not current.isDisabled():
-            self.variable_selected.emit(current.text(0))
+            name = current.data(0, Qt.ItemDataRole.UserRole) or current.text(0)
+            self.variable_selected.emit(name)

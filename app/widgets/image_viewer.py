@@ -10,16 +10,24 @@
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QMouseEvent, QPainter, QPixmap, QWheelEvent
-from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
+from PySide6.QtWidgets import (
+    QGraphicsLineItem,
+    QGraphicsPixmapItem,
+    QGraphicsRectItem,
+    QGraphicsScene,
+    QGraphicsTextItem,
+    QGraphicsView,
+)
 
 import config
-from utils import image_utils
+from app.utils import qt_image as image_utils
 
 
 class ImageViewer(QGraphicsView):
     pixel_hovered = Signal(int, int)    # (x, y)，越界为 (-1, -1)
     pixel_clicked = Signal(int, int)    # 右键点击的像素坐标
+    roi_selected = Signal(int, int, int, int)  # 框选 ROI（显示坐标）
     fit_requested = Signal()
 
     def __init__(self, parent=None):
@@ -31,6 +39,11 @@ class ImageViewer(QGraphicsView):
 
         self._zoom = config.DEFAULT_ZOOM
         self._image_size = (0, 0)  # (width, height)
+        self._marker_items = []
+        self._roi_mode = False
+        self._roi_start = None
+        self._roi_preview = None
+        self._roi_items = []
 
         self.setRenderHints(
             QPainter.RenderHint.SmoothPixmapTransform
@@ -62,6 +75,47 @@ class ImageViewer(QGraphicsView):
         self._pixmap_item.setPixmap(QPixmap())
         self._image_size = (0, 0)
         self._scene.setSceneRect(self._pixmap_item.boundingRect())
+        self.set_markers([])
+
+    def set_markers(self, markers: list):
+        """绘制采样点十字准星与编号：(x, y, label, color)。"""
+        for item in self._marker_items:
+            self._scene.removeItem(item)
+        self._marker_items.clear()
+        for x, y, label, color in markers:
+            pen = QPen(QColor(color))
+            pen.setWidthF(1.0)
+            horizontal = QGraphicsLineItem(x - 8, y, x + 8, y)
+            vertical = QGraphicsLineItem(x, y - 8, x, y + 8)
+            horizontal.setPen(pen)
+            vertical.setPen(pen)
+            text = QGraphicsTextItem(label)
+            text.setDefaultTextColor(QColor(color))
+            text.setPos(x + 10, y - 18)
+            self._scene.addItem(horizontal)
+            self._scene.addItem(vertical)
+            self._scene.addItem(text)
+            self._marker_items.extend((horizontal, vertical, text))
+
+    def set_roi_mode(self, enabled: bool):
+        self._roi_mode = bool(enabled)
+        self.setDragMode(
+            QGraphicsView.DragMode.NoDrag if enabled
+            else QGraphicsView.DragMode.ScrollHandDrag
+        )
+
+    def set_roi_rects(self, rects: list):
+        """叠加 ROI 矩形：(x0, y0, x1, y1, color)。"""
+        for item in self._roi_items:
+            self._scene.removeItem(item)
+        self._roi_items.clear()
+        for x0, y0, x1, y1, color in rects:
+            rect = QGraphicsRectItem(
+                min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)
+            )
+            rect.setPen(QPen(QColor(color)))
+            self._scene.addItem(rect)
+            self._roi_items.append(rect)
 
     # ----------------------------------------------------------
     # 缩放
@@ -76,6 +130,24 @@ class ImageViewer(QGraphicsView):
         factor = zoom / self._zoom
         self._zoom = zoom
         self.scale(factor, factor)
+
+    def reset_zoom(self):
+        """恢复 1:1 像素缩放（以画面中心为锚点）。"""
+        if self._pixmap_item.pixmap().isNull():
+            return
+        anchor = QGraphicsView.ViewportAnchor.AnchorViewCenter
+        self.setTransformationAnchor(anchor)
+        self.resetTransform()
+        self._zoom = 1.0
+        self.setTransformationAnchor(
+            QGraphicsView.ViewportAnchor.AnchorUnderMouse
+        )
+
+    def zoom_in(self):
+        self.set_zoom(self._zoom * 1.25)
+
+    def zoom_out(self):
+        self.set_zoom(self._zoom * 0.8)
 
     def wheelEvent(self, event: QWheelEvent):
         if self._pixmap_item.pixmap().isNull():
@@ -103,6 +175,12 @@ class ImageViewer(QGraphicsView):
     def mouseMoveEvent(self, event: QMouseEvent):
         x, y = self._to_pixel(event.position())
         self.pixel_hovered.emit(x, y)
+        if self._roi_start is not None and self._roi_preview is not None and x >= 0:
+            x0, y0 = self._roi_start
+            self._roi_preview.setRect(
+                min(x0, x), min(y0, y), abs(x - x0), abs(y - y0)
+            )
+            return
         super().mouseMoveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent):
@@ -111,7 +189,28 @@ class ImageViewer(QGraphicsView):
             if x >= 0:
                 self.pixel_clicked.emit(x, y)
                 return
+        if self._roi_mode and event.button() == Qt.MouseButton.LeftButton:
+            x, y = self._to_pixel(event.position())
+            if x >= 0:
+                self._roi_start = (x, y)
+                self._roi_preview = QGraphicsRectItem(x, y, 1, 1)
+                self._roi_preview.setPen(QPen(QColor("#f43f5e")))
+                self._scene.addItem(self._roi_preview)
+                return
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        if self._roi_start is not None:
+            x, y = self._to_pixel(event.position())
+            if x >= 0:
+                x0, y0 = self._roi_start
+                self.roi_selected.emit(x0, y0, x, y)
+            if self._roi_preview is not None:
+                self._scene.removeItem(self._roi_preview)
+                self._roi_preview = None
+            self._roi_start = None
+            return
+        super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event):
         self.pixel_hovered.emit(-1, -1)

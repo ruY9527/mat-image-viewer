@@ -9,6 +9,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QFileDialog, QWidget
 
 import config
@@ -59,6 +60,52 @@ class FileController:
         return sorted(
             p for p in folder.glob(pattern) if p.is_file() and p.stat().st_size > 0
         )
+
+    # ----------------------------------------------------------
+    # 偏好持久化（QSettings）
+    # ----------------------------------------------------------
+
+    def load_preferences(self, settings: QSettings):
+        """从 QSettings 恢复路径与缓存偏好；配置路径不存在时回退到用户主目录。"""
+        raw_path = settings.value(
+            "paths/default_path", config.DEFAULT_PATH, type=str
+        )
+        path = Path(raw_path).expanduser()
+        config.DEFAULT_PATH = str(path if path.is_dir() else Path.home())
+
+        config.RECURSIVE_SEARCH = bool(
+            settings.value(
+                "paths/recursive_search",
+                config.FACTORY_DEFAULTS["RECURSIVE_SEARCH"],
+                type=bool,
+            )
+        )
+        self.max_items = max(
+            1,
+            int(
+                settings.value(
+                    "paths/cache_max_items",
+                    config.FACTORY_DEFAULTS["FILE_CACHE_MAX_ITEMS"],
+                    type=int,
+                )
+            ),
+        )
+        self.max_bytes = max(
+            1,
+            int(
+                settings.value(
+                    "paths/cache_max_mb",
+                    config.FACTORY_DEFAULTS["FILE_CACHE_MAX_MB"],
+                    type=int,
+                )
+            ),
+        ) * 1024 * 1024
+
+    def save_preferences(self, settings: QSettings):
+        settings.setValue("paths/default_path", config.DEFAULT_PATH)
+        settings.setValue("paths/recursive_search", config.RECURSIVE_SEARCH)
+        settings.setValue("paths/cache_max_items", self.max_items)
+        settings.setValue("paths/cache_max_mb", self.max_bytes // (1024 * 1024))
 
     # ----------------------------------------------------------
     # LRU 缓存

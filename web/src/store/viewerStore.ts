@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { channelCount, squeezeShape } from '../core/dimensionDetector';
+import { computeCubeMetrics, type CompareMetrics, type Cube } from '../core/compareMetrics';
+import { channelCount, HwcView, squeezeShape } from '../core/dimensionDetector';
 import { ImageProcessor, type RenderResult } from '../core/imageProcessor';
 import { ensureVariableLoaded } from '../core/matReader';
 import { mapDisplayToSource } from '../core/resizer';
@@ -15,6 +16,24 @@ import {
 export type { CachedMatFile, MatInput } from '../workers/parserClient';
 export type MatInputCollection = Iterable<MatInput> | AsyncIterable<MatInput>;
 
+export type CompareMode = 'SIDE_BY_SIDE' | 'SWIPE' | 'DIFF';
+
+export interface CompareState {
+  enabled: boolean;
+  mode: CompareMode;
+  secondaryFileId: string | null;
+  secondaryVariableName: string | null;
+  secondaryResult: RenderResult | null;
+  sharedScale: boolean;
+  diffGain: number;
+  dataRange: 'AUTO' | number;
+  ergasRatio: number;
+  splitRatio: number;
+  metrics: CompareMetrics | null;
+  /** 记忆化键：仅在 A/B 数据源、维度布局、Data Range、ERGAS Ratio 变化时重算指标。 */
+  metricsKey: string;
+}
+
 export interface LoadFilesOptions {
   notice?: string;
 }
@@ -23,6 +42,23 @@ export interface SpectrumRequest {
   x: number;
   y: number;
   token: number;
+}
+
+export interface RoiRequest {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  token: number;
+}
+
+export interface RoiRect {
+  id: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  color: string;
 }
 
 export interface PixelInspection {
@@ -54,6 +90,11 @@ export interface ViewerState {
   pixel: PixelInspection | null;
   /** 最近一次「右键取谱」请求；SpectrumPanel 消费后自增 token 表示已处理。 */
   spectrumRequest: SpectrumRequest | null;
+  /** 最近一次画布 ROI 框选（已换算为原始像元坐标）；SpectrumPanel 消费后绘制曲线。 */
+  roiRequest: RoiRequest | null;
+  /** 画布上叠加的 ROI 矩形（原始像元坐标）。 */
+  roiRects: RoiRect[];
+  setRoiRects: (rects: RoiRect[]) => void;
   loadFiles: (inputs: MatInputCollection, options?: LoadFilesOptions) => Promise<void>;
   selectFile: (id: string) => Promise<void>;
   selectVariable: (name: string) => Promise<void>;
@@ -63,6 +104,8 @@ export interface ViewerState {
   requestSpectrum: (x: number, y: number) => void;
   /** 打开/关闭光谱面板（右键取谱时自动打开）。 */
   setSpectrumOpen: (open: boolean) => void;
+  /** 画布 Shift+拖拽框选 ROI：显示坐标 → 原始像元坐标后发出请求。 */
+  requestRoi: (x0: number, y0: number, x1: number, y1: number) => void;
   spectrumOpen: boolean;
   clearInspection: () => void;
   clearError: () => void;
@@ -70,6 +113,15 @@ export interface ViewerState {
   setCacheLimit: (bytes: number) => void;
   /** 外部核心流程（如批量导出）懒加载后，以同一 LRU 口径重新对账。 */
   reconcileCache: () => void;
+
+  compare: CompareState;
+  toggleCompare: () => void;
+  setCompareMode: (mode: CompareMode) => void;
+  selectSecondarySource: (fileId: string, variableName: string) => Promise<void>;
+  swapCompareSources: () => Promise<void>;
+  updateCompareOptions: (
+    patch: Partial<Omit<CompareState, 'metrics' | 'metricsKey' | 'secondaryResult'>>,
+  ) => void;
 }
 
 const SETTINGS_KEY = 'mat-image-viewer:settings:v1';
@@ -125,8 +177,19 @@ function clampSettings(settings: ViewerSettings, variable?: MatVariable): Viewer
   if (channels >= 3 && red === green && green === blue) {
     [red, green, blue] = defaultRgbBands(channels);
   }
+  const gamma = Number.isFinite(settings.gamma)
+    ? Math.max(0.2, Math.min(3, Math.round(settings.gamma * 20) / 20))
+    : DEFAULT_SETTINGS.gamma;
+  const finiteOrNull = (value: number | null) => (
+    value === null || !Number.isFinite(value) ? null : value
+  );
   return {
     ...settings,
+    gamma,
+    manualMin: finiteOrNull(settings.manualMin),
+    manualMax: finiteOrNull(settings.manualMax),
+    percentileLow: Math.max(0, Math.min(99.9, Number(settings.percentileLow) || 2)),
+    percentileHigh: Math.max(0.1, Math.min(100, Number(settings.percentileHigh) || 98)),
     band_index: clampBand(settings.band_index, channels),
     red_band: red,
     green_band: green,
@@ -153,8 +216,39 @@ function formatComplex(real: number, imaginary: number): string {
 let requestSequence = 0;
 let recencySequence = 0;
 let spectrumToken = 0;
+let roiToken = 0;
 const recency = new Map<string, number>();
 let processor = new ImageProcessor();
+let compareProcessor = new ImageProcessor();
+
+const DEFAULT_COMPARE: CompareState = {
+  enabled: false,
+  mode: 'SIDE_BY_SIDE',
+  secondaryFileId: null,
+  secondaryVariableName: null,
+  secondaryResult: null,
+  sharedScale: true,
+  diffGain: 1,
+  dataRange: 'AUTO',
+  ergasRatio: 4,
+  splitRatio: 0.5,
+  metrics: null,
+  metricsKey: '',
+};
+
+/** 以通道优先布局导出原始 HWC 数据，避免归一化/Resize 污染科研指标。 */
+function cubeFromView(view: HwcView): Cube {
+  const size = view.width * view.height;
+  const data = new Float64Array(size * view.channels);
+  for (let channel = 0; channel < view.channels; channel += 1) {
+    for (let y = 0; y < view.height; y += 1) {
+      for (let x = 0; x < view.width; x += 1) {
+        data[channel * size + y * view.width + x] = view.sample(y, x, channel);
+      }
+    }
+  }
+  return { data, width: view.width, height: view.height, channels: view.channels };
+}
 
 export const useViewerStore = create<ViewerState>()((set, get) => {
   const touch = (fileId: string): void => {
@@ -211,6 +305,37 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
     set({ loading: false, loadingName: null, error: message });
   };
 
+  const recomputeCompare = (state: ViewerState): CompareState => {
+    const primary = state.result;
+    const secondary = state.compare.secondaryResult;
+    const key = [
+      state.currentFileId, state.currentVariableName,
+      state.compare.secondaryFileId, state.compare.secondaryVariableName,
+      state.settings.dimension_mode, state.settings.complex_mode,
+      primary?.view.width, primary?.view.height, primary?.view.channels,
+      secondary?.view.width, secondary?.view.height, secondary?.view.channels,
+      state.compare.dataRange, state.compare.ergasRatio,
+    ].join('|');
+    if (key === state.compare.metricsKey) return state.compare;
+    if (!primary || !secondary) {
+      return { ...state.compare, metricsKey: key, metrics: null };
+    }
+    const dataRange = state.compare.dataRange === 'AUTO'
+      ? undefined
+      : state.compare.dataRange;
+    const metrics = computeCubeMetrics(
+      cubeFromView(primary.view),
+      cubeFromView(secondary.view),
+      dataRange,
+      state.compare.ergasRatio,
+    );
+    return { ...state.compare, metrics, metricsKey: key };
+  };
+
+  const syncCompare = (): void => {
+    set((state) => ({ compare: recomputeCompare(state) }));
+  };
+
   return {
     files: [],
     currentFileId: null,
@@ -226,6 +351,9 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
     pixel: null,
     spectrumOpen: false,
     spectrumRequest: null,
+    roiRequest: null,
+    roiRects: [],
+    compare: DEFAULT_COMPARE,
 
     loadFiles: async (inputs, options) => {
       const token = ++requestSequence;
@@ -314,10 +442,13 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
           loadingName: null,
           error: null,
           pixel: null,
+          roiRequest: null,
+          roiRects: [],
         });
         persistSettings(prepared.settings);
         touch(id);
         refreshCache();
+        syncCompare();
       } catch (error) {
         fail(token, `加载 ${file.name} / ${variable.name} 失败：${errorMessage(error)}`);
       }
@@ -347,10 +478,13 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
           loadingName: null,
           error: null,
           pixel: null,
+          roiRequest: null,
+          roiRects: [],
         });
         persistSettings(prepared.settings);
         touch(file.id);
         refreshCache();
+        syncCompare();
       } catch (error) {
         fail(token, `加载变量 ${name} 失败：${errorMessage(error)}`);
       }
@@ -369,6 +503,7 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
         set({ settings, error: `渲染设置无效：${errorMessage(error)}`, pixel: null });
       }
       persistSettings(settings);
+      syncCompare();
     },
 
     inspectPixel: (x, y) => {
@@ -423,6 +558,125 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
     },
     setSpectrumOpen: (open) => set({ spectrumOpen: open }),
 
+    // 按 id 去重：React StrictMode 下状态更新函数可能执行两次，避免叠加重复矩形。
+    setRoiRects: (rects) => set({
+      roiRects: rects.filter((rect, index, all) => (
+        all.findIndex((item) => item.id === rect.id) === index
+      )),
+    }),
+
+    requestRoi: (x0, y0, x1, y1) => {
+      const result = get().result;
+      if (!result || !Number.isFinite(x0) || !Number.isFinite(y0)
+        || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
+      const clamp = (value: number, limit: number) => Math.max(0, Math.min(limit - 1, Math.floor(value)));
+      const [sourceX0, sourceY0] = mapDisplayToSource(
+        clamp(x0, result.raster.width), clamp(y0, result.raster.height),
+        result.raster.width, result.raster.height, result.sourceWidth, result.sourceHeight,
+      );
+      const [sourceX1, sourceY1] = mapDisplayToSource(
+        clamp(x1, result.raster.width), clamp(y1, result.raster.height),
+        result.raster.width, result.raster.height, result.sourceWidth, result.sourceHeight,
+      );
+      set({
+        spectrumOpen: true,
+        roiRequest: {
+          x0: sourceX0, y0: sourceY0, x1: sourceX1, y1: sourceY1,
+          token: (roiToken += 1),
+        },
+      });
+    },
+
+    // --------------------------------------------------------
+    // 双图对比
+    // --------------------------------------------------------
+
+    toggleCompare: () => {
+      const state = get();
+      if (state.compare.enabled) {
+        set({ compare: { ...state.compare, enabled: false } });
+        return;
+      }
+      let compare: CompareState = { ...state.compare, enabled: true };
+      if (!compare.secondaryResult) {
+        const file = selectCurrentFile(state);
+        const candidates = file?.variables.filter(isImageLike).map((item) => item.name) ?? [];
+        const index = candidates.indexOf(state.currentVariableName ?? '');
+        const next = candidates[index + 1]
+          ?? candidates.find((name) => name !== state.currentVariableName);
+        if (file && next) {
+          compare = { ...compare, secondaryFileId: file.id, secondaryVariableName: next };
+          void get().selectSecondarySource(file.id, next);
+        }
+      }
+      set({ compare: recomputeCompare({ ...state, compare }) });
+    },
+
+    setCompareMode: (mode) => {
+      const state = get();
+      set({ compare: recomputeCompare({ ...state, compare: { ...state.compare, mode } }) });
+    },
+
+    selectSecondarySource: async (fileId, variableName) => {
+      const state = get();
+      const file = state.files.find((item) => item.id === fileId);
+      const variable = file?.variables.find((item) => item.name === variableName);
+      if (!file || !variable) {
+        set({ error: `对比源不存在：${variableName}` });
+        return;
+      }
+      set({ loading: true, loadingName: variableName, error: null });
+      try {
+        await ensureVariableLoaded(variable);
+        const settings = clampSettings(get().settings, variable);
+        const secondaryResult = compareProcessor.render(variable, settings);
+        const next = get();
+        set({
+          loading: false,
+          loadingName: null,
+          compare: recomputeCompare({
+            ...next,
+            compare: {
+              ...next.compare,
+              secondaryFileId: fileId,
+              secondaryVariableName: variableName,
+              secondaryResult,
+            },
+          }),
+        });
+      } catch (error) {
+        set({ loading: false, loadingName: null, error: `加载对比源失败：${errorMessage(error)}` });
+      }
+    },
+
+    swapCompareSources: async () => {
+      const state = get();
+      const { currentFileId, currentVariableName, result } = state;
+      const { secondaryFileId, secondaryVariableName, secondaryResult } = state.compare;
+      if (!secondaryResult || !secondaryFileId || !secondaryVariableName) return;
+      set({
+        compare: {
+          ...state.compare,
+          secondaryFileId: currentFileId,
+          secondaryVariableName: currentVariableName,
+          secondaryResult: result,
+        },
+      });
+      if (currentFileId !== secondaryFileId) await get().selectFile(secondaryFileId);
+      if (currentVariableName !== secondaryVariableName) {
+        await get().selectVariable(secondaryVariableName);
+      }
+      const next = get();
+      set({ compare: recomputeCompare(next) });
+    },
+
+    updateCompareOptions: (patch) => {
+      const state = get();
+      const compare = { ...state.compare, ...patch };
+      // splitRatio / diffGain / mode 只影响绘制，metricsKey 不变 → 不重算指标。
+      set({ compare: recomputeCompare({ ...state, compare }) });
+    },
+
     clearError: () => set({ error: null }),
 
     clearCache: () => {
@@ -430,7 +684,9 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
       for (const file of get().files) release(file.id);
       recency.clear();
       processor = new ImageProcessor();
+      compareProcessor = new ImageProcessor();
       set({
+        compare: DEFAULT_COMPARE,
         files: [],
         currentFileId: null,
         currentVariableName: null,
@@ -442,6 +698,8 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
         cacheBytes: 0,
         pixel: null,
         spectrumRequest: null,
+        roiRequest: null,
+        roiRects: [],
       });
     },
 

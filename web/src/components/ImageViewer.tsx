@@ -20,11 +20,15 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
   const loading = useViewerStore((state) => state.loading);
   const inspectPixel = useViewerStore((state) => state.inspectPixel);
   const requestSpectrum = useViewerStore((state) => state.requestSpectrum);
+  const requestRoi = useViewerStore((state) => state.requestRoi);
+  const roiRects = useViewerStore((state) => state.roiRects);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sourceRef = useRef<HTMLCanvasElement | null>(null);
   const transformRef = useRef<ViewTransform>({ scale: 1, x: 0, y: 0 });
   const pointerRef = useRef<{ id: number; startX: number; startY: number; lastX: number; lastY: number; moved: boolean } | null>(null);
+  const roiDragRef = useRef<{ id: number; x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [roiPreview, setRoiPreview] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   /** BUG-05：记录已经自动 Fit 过的显示目标，避免每次设置微调都重置视图。 */
   const fitGateRef = useRef(createFitGate());
   const [zoomLabel, setZoomLabel] = useState(100);
@@ -55,7 +59,35 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
     context.translate(x, y);
     context.scale(scale, scale);
     context.drawImage(source, 0, 0);
-  }, [result]);
+
+    // ROI 矩形使用原始像元坐标保存；按半像素中心模型反算回渲染画布坐标。
+    const rects = [
+      ...roiRects.map((rect) => ({ ...rect })),
+      ...(roiPreview ? [{
+        id: 'preview', color: '#f43f5e', x0: roiPreview.x0, y0: roiPreview.y0,
+        x1: roiPreview.x1, y1: roiPreview.y1,
+      }] : []),
+    ];
+    if (rects.length > 0) {
+      const toDisplayX = (value: number) => (
+        (value + 0.5) * result.raster.width / result.sourceWidth - 0.5
+      );
+      const toDisplayY = (value: number) => (
+        (value + 0.5) * result.raster.height / result.sourceHeight - 0.5
+      );
+      context.lineWidth = Math.max(1 / scale, 0.5);
+      for (const rect of rects) {
+        const left = toDisplayX(Math.min(rect.x0, rect.x1));
+        const top = toDisplayY(Math.min(rect.y0, rect.y1));
+        const right = toDisplayX(Math.max(rect.x0, rect.x1)) + 1;
+        const bottom = toDisplayY(Math.max(rect.y0, rect.y1)) + 1;
+        context.strokeStyle = rect.color;
+        context.fillStyle = `${rect.color}22`;
+        context.fillRect(left, top, right - left, bottom - top);
+        context.strokeRect(left, top, right - left, bottom - top);
+      }
+    }
+  }, [result, roiRects, roiPreview]);
 
   const updateTransform = useCallback((next: ViewTransform) => {
     transformRef.current = next;
@@ -170,7 +202,7 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
       <canvas
         ref={canvasRef}
         className="image-canvas"
-        aria-label={`MAT 图像 ${currentVariableName ?? ''}，悬停或点击检查像素，右键取光谱，拖动平移，滚轮缩放，双击适应窗口`}
+        aria-label={`MAT 图像 ${currentVariableName ?? ''}，悬停或点击检查像素，右键取光谱，Shift 拖拽框选 ROI，拖动平移，滚轮缩放，双击适应窗口`}
         tabIndex={0}
         onWheel={(event) => { event.preventDefault(); zoomAt(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX, event.clientY); }}
         onDoubleClick={fit}
@@ -183,10 +215,24 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
+          if (event.shiftKey) {
+            const point = displayPoint(event);
+            roiDragRef.current = { id: event.pointerId, x0: point.x, y0: point.y, x1: point.x, y1: point.y };
+            setRoiPreview({ x0: point.x, y0: point.y, x1: point.x, y1: point.y });
+            return;
+          }
           pointerRef.current = { id: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, moved: false };
           setDragging(true);
         }}
         onPointerMove={(event) => {
+          const roiDrag = roiDragRef.current;
+          if (roiDrag && roiDrag.id === event.pointerId) {
+            const point = displayPoint(event);
+            roiDrag.x1 = point.x;
+            roiDrag.y1 = point.y;
+            setRoiPreview({ x0: roiDrag.x0, y0: roiDrag.y0, x1: point.x, y1: point.y });
+            return;
+          }
           const pointer = pointerRef.current;
           if (!pointer || pointer.id !== event.pointerId) {
             // BUG-06：非拖拽状态下悬停实时更新像素探针。
@@ -209,6 +255,14 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
           setHovering(false);
         }}
         onPointerUp={(event) => {
+          const roiDrag = roiDragRef.current;
+          if (roiDrag && roiDrag.id === event.pointerId) {
+            requestRoi(roiDrag.x0, roiDrag.y0, roiDrag.x1, roiDrag.y1);
+            roiDragRef.current = null;
+            setRoiPreview(null);
+            event.currentTarget.releasePointerCapture(event.pointerId);
+            return;
+          }
           const pointer = pointerRef.current;
           if (!pointer || pointer.id !== event.pointerId) return;
           if (!pointer.moved) {
@@ -219,9 +273,14 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
           setDragging(false);
           event.currentTarget.releasePointerCapture(event.pointerId);
         }}
-        onPointerCancel={() => { pointerRef.current = null; setDragging(false); }}
+        onPointerCancel={() => {
+          pointerRef.current = null;
+          roiDragRef.current = null;
+          setRoiPreview(null);
+          setDragging(false);
+        }}
       />
-      <div className="viewport-hint"><Move size={13} />拖动平移 · 滚轮缩放 · 双击 Fit · 右键取谱{hovering && ' · 悬停实时取像元'}</div>
+      <div className="viewport-hint"><Move size={13} />拖动平移 · 滚轮缩放 · 双击 Fit · 右键取谱 · Shift 拖拽框选 ROI{hovering && ' · 悬停实时取像元'}</div>
       <output className="zoom-badge" aria-label="当前缩放">{zoomLabel}%</output>
       {loading && <div className="loading-overlay" role="status"><span className="spinner" />正在读取变量…</div>}
     </main>

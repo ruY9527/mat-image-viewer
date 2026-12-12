@@ -37,6 +37,16 @@ class FileBrowser(QWidget):
     def add_file(self, path):
         self.set_files([Path(path)])
 
+    def step_file(self, delta: int):
+        """按相对偏移切换文件（用于 PgUp/PgDown 快捷键）。"""
+        count = self.list.count()
+        if count == 0:
+            return
+        current = self.list.currentRow()
+        target = max(0, min(count - 1, current + delta))
+        if target != current:
+            self.list.setCurrentRow(target)
+
     def _on_current_changed(self, current, previous):
         if current is not None:
             self.file_selected.emit(current.data(0x0100))

@@ -1,8 +1,8 @@
 export type DimensionMode = 'AUTO' | 'HWC' | 'CHW';
 export type DisplayMode = 'SINGLE_BAND' | 'RGB';
-export type NormalizeMode = 'MIN_MAX' | 'PERCENTILE' | 'NONE';
+export type NormalizeMode = 'MIN_MAX' | 'PERCENTILE' | 'MANUAL' | 'NONE';
 export type Interpolation = 'nearest' | 'bilinear' | 'bicubic';
-export type ComplexMode = 'MAGNITUDE' | 'PHASE' | 'REAL' | 'IMAG';
+export type ComplexMode = 'MAGNITUDE' | 'LOG_MAGNITUDE' | 'PHASE' | 'REAL' | 'IMAG';
 
 /** 与桌面版 ViewerSettings 对齐，并增加网页版百分位和复数显示参数。 */
 export interface ViewerSettings {
@@ -16,6 +16,9 @@ export interface ViewerSettings {
   normalize_mode: NormalizeMode;
   percentileLow: number;
   percentileHigh: number;
+  manualMin: number | null;
+  manualMax: number | null;
+  gamma: number;
   colormap: string;
   auto_resize: boolean;
   output_width: number;
@@ -36,6 +39,9 @@ export const DEFAULT_SETTINGS: ViewerSettings = {
   normalize_mode: 'MIN_MAX',
   percentileLow: 2,
   percentileHigh: 98,
+  manualMin: null,
+  manualMax: null,
+  gamma: 1,
   colormap: 'gray',
   auto_resize: false,
   output_width: 512,

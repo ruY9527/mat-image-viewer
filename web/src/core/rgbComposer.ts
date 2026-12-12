@@ -33,3 +33,24 @@ export function defaultRgbBands(channels: number): [number, number, number] {
   }
   return bands;
 }
+
+const NAMED_PRESETS: Record<string, [number, number, number]> = {
+  NATURAL_012: [0, 1, 2],
+  BGR_210: [2, 1, 0],
+  NIR_FALSE_COLOR_321: [3, 2, 1],
+  HSI_31_TRUE: [25, 14, 6],
+  AVIRIS_TRUE: [29, 19, 9],
+  AVIRIS_FALSE: [50, 29, 19],
+};
+
+/** 按通道数过滤可用预设；AUTO 返回 null 表示运行时估算。 */
+export function getRgbPresets(channels: number): Record<string, [number, number, number] | null> {
+  if (channels < 3) return { AUTO: null };
+  const presets: Record<string, [number, number, number] | null> = { AUTO: null };
+  for (const [name, bands] of Object.entries(NAMED_PRESETS)) {
+    if (bands.every((band) => band >= 0 && band < channels)) {
+      presets[name] = [...bands] as [number, number, number];
+    }
+  }
+  return presets;
+}

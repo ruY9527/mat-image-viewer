@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Activity, Copy, Database, Download, FolderOpen, Images, Maximize2, Package, Scan, ZoomIn, ZoomOut } from 'lucide-react';
+import { Activity, Columns2, Copy, Database, Download, FolderOpen, Images, Maximize2, Package, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { availableSamples } from '../utils/fileSelection';
 
 interface ToolbarProps {
@@ -16,6 +16,8 @@ interface ToolbarProps {
   onBatch?: () => void;
   onSpectrum?: () => void;
   spectrumOpen?: boolean;
+  onCompare?: () => void;
+  compareOpen?: boolean;
 }
 
 export function Toolbar(props: ToolbarProps) {
@@ -66,6 +68,7 @@ export function Toolbar(props: ToolbarProps) {
         <Download size={13} /><span>桌面版</span>
       </a>
       {(props.onCopy || props.onExport || props.onBatch) && <div className="toolbar-group" aria-label="分析与导出操作">
+        {props.onCompare && <button className={`icon-button ${props.compareOpen ? 'is-active' : ''}`} onClick={props.onCompare} disabled={!props.canExport} title="双图对比 (Shift+C)" aria-label="双图对比" aria-pressed={props.compareOpen}><Columns2 size={16} /></button>}
         {props.onSpectrum && <button className={`icon-button ${props.spectrumOpen ? 'is-active' : ''}`} onClick={props.onSpectrum} disabled={!props.canExport} title="多点光谱对比" aria-label="多点光谱对比" aria-pressed={props.spectrumOpen}><Activity size={16} /></button>}
         {props.onCopy && <button className="icon-button" onClick={props.onCopy} disabled={!props.canExport} title="复制图像 (C)" aria-label="复制图像"><Copy size={16} /></button>}
         {props.onExport && <button className="button button-secondary" onClick={props.onExport} disabled={!props.canExport}><Download size={16} /><span>导出图像</span></button>}

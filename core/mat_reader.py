@@ -9,6 +9,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 from scipy.io import loadmat
+from scipy.io.matlab import mat_struct
 
 import config
 from models.mat_file import MatFile
@@ -44,18 +45,59 @@ class MatReader:
     # ----------------------------------------------------------
 
     def _read_with_scipy(self, path: Path) -> MatFile:
-        raw = loadmat(str(path), squeeze_me=config.AUTO_SQUEEZE)
+        raw = loadmat(
+            str(path),
+            squeeze_me=config.AUTO_SQUEEZE,
+            struct_as_record=False,
+        )
         variables = []
         for name, value in raw.items():
             if self._is_metadata(name):
                 continue
-            array = np.asarray(value)
-            if not np.issubdtype(array.dtype, np.number):
-                continue
-            variables.append(MatVariable(name=name, data=array))
+            self._extract_scipy_variables(name, value, variables)
         if not variables:
             raise MatReadError(f"文件中没有可用的数值变量: {path.name}")
         return MatFile(path=path, variables=variables, format="scipy")
+
+    @classmethod
+    def _extract_scipy_variables(cls, name, value, variables: list, depth: int = 0):
+        """递归展开 MATLAB struct / cell，数值数组直接收录。
+
+        命名规则：struct 字段用 ``/`` 拼接，cell 元素用 ``[i]`` 标注；
+        达到最大递归深度或遇到空项/非数值项时安全跳过。
+        """
+        if depth > config.MAX_STRUCT_DEPTH:
+            return
+
+        if isinstance(value, mat_struct):
+            for field in getattr(value, "_fieldnames", ()):
+                cls._extract_scipy_variables(
+                    f"{name}/{field}", getattr(value, field), variables, depth + 1
+                )
+            return
+
+        if isinstance(value, dict):
+            for field, item in value.items():
+                cls._extract_scipy_variables(
+                    f"{name}/{field}", item, variables, depth + 1
+                )
+            return
+
+        array = np.asarray(value, dtype=object) if isinstance(value, (list, tuple)) else np.asarray(value)
+        if array.dtype == object and array.ndim > 0:
+            # MATLAB cell 或 struct 数组：按展平索引逐个展开。
+            for index, item in enumerate(array.flat):
+                if item is None:
+                    continue
+                if isinstance(item, (np.ndarray, list, tuple)) and np.asarray(item).size == 0:
+                    continue
+                cls._extract_scipy_variables(
+                    f"{name}[{index}]", item, variables, depth + 1
+                )
+            return
+
+        if isinstance(array, np.ndarray) and np.issubdtype(array.dtype, np.number):
+            variables.append(MatVariable(name=name, data=array))
 
     # ----------------------------------------------------------
     # h5py (MATLAB v7.3)
@@ -73,7 +115,7 @@ class MatReader:
         """只收集 HDF5 元数据，数据读取延迟到 MatVariable.data。"""
         source_path = Path(group.file.filename)
         for key in group.keys():
-            if key == config.HDF5_REFS_GROUP:
+            if key in (config.HDF5_REFS_GROUP, config.HDF5_SUBSYSTEM_GROUP):
                 continue
             item = group[key]
             name = f"{prefix}{key}"

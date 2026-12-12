@@ -34,6 +34,9 @@ class RenderResult:
     bands_used: tuple           # 实际使用的波段
     channels: int               # 总波段数
     stats: dict                 # 当前变量整体统计 min/max/mean/std
+    display_range: tuple[float, float] | None = None  # 单波段归一化物理区间
+    raw_hwc: np.ndarray | None = None   # 复数投影前的原始 HWC（供像素面板）
+    complex_mode: str | None = None     # 实际使用的复数投影模式
 
 
 class ImageProcessor:
@@ -44,26 +47,34 @@ class ImageProcessor:
         self._normalizer = Normalizer()
         self._composer = RGBComposer()
         self._data_ref: np.ndarray | None = None
-        self._hwc_key: tuple[int, str] | None = None
-        self._hwc_value: tuple[np.ndarray, str, dict] | None = None
+        self._hwc_key: tuple | None = None
+        # (投影后的 HWC, layout, stats, 原始复数 HWC 或 None)
+        self._hwc_value: tuple | None = None
         self._render_key: tuple | None = None
         self._render_result: RenderResult | None = None
 
     def render(self, data: np.ndarray, settings: ViewerSettings) -> RenderResult:
-        data_key = (id(data), settings.dimension_mode)
+        data = np.asarray(data)
+        is_complex = np.iscomplexobj(data)
+        complex_mode = settings.complex_mode if is_complex else None
+        data_key = (id(data), settings.dimension_mode, complex_mode)
         if data_key != self._hwc_key or self._data_ref is not data:
             hwc, layout = self._detector.to_hwc(
                 np.squeeze(data), settings.dimension_mode
             )
+            raw_hwc = hwc if is_complex else None
+            if is_complex:
+                hwc = self._project_complex(hwc, settings.complex_mode)
             self._data_ref = data
             self._hwc_key = data_key
-            self._hwc_value = (hwc, layout, self._statistics(hwc))
+            self._hwc_value = (hwc, layout, self._statistics(hwc), raw_hwc)
             self._render_key = None
             self._render_result = None
-        hwc, layout, stats = self._hwc_value
+        hwc, layout, stats, raw_hwc = self._hwc_value
 
         render_key = (
             data_key,
+            complex_mode,
             settings.display_mode,
             settings.band_index,
             settings.red_band,
@@ -71,6 +82,11 @@ class ImageProcessor:
             settings.blue_band,
             settings.normalize,
             settings.normalize_mode,
+            settings.percentile_low,
+            settings.percentile_high,
+            settings.manual_min,
+            settings.manual_max,
+            settings.gamma,
             settings.auto_resize,
             settings.output_width,
             settings.output_height,
@@ -85,10 +101,32 @@ class ImageProcessor:
         else:
             image, band, bands_used, is_rgb = self._render_single(hwc, settings)
 
-        if settings.normalize and settings.normalize_mode != Normalizer.MODE_NONE:
-            image = self._normalizer.normalize(
-                image, settings.normalize_mode, per_channel=is_rgb
+        normalizing = (
+            settings.normalize and settings.normalize_mode != Normalizer.MODE_NONE
+        )
+        display_range = None
+        if normalizing and not is_rgb:
+            display_range = self._normalizer.display_range(
+                image,
+                settings.normalize_mode,
+                settings.percentile_low,
+                settings.percentile_high,
+                settings.manual_min,
+                settings.manual_max,
             )
+        if normalizing:
+            image = self._normalizer.normalize(
+                image,
+                settings.normalize_mode,
+                per_channel=is_rgb,
+                low=settings.percentile_low,
+                high=settings.percentile_high,
+                manual_min=settings.manual_min,
+                manual_max=settings.manual_max,
+            )
+
+        # Gamma 在归一化之后、Resize/Colormap 之前执行。
+        image = self._normalizer.apply_gamma(image, settings.gamma)
 
         if settings.auto_resize:
             image = self._resize(image, settings)
@@ -102,11 +140,28 @@ class ImageProcessor:
             bands_used=bands_used,
             channels=channels,
             stats=stats,
+            display_range=display_range,
+            raw_hwc=raw_hwc,
+            complex_mode=complex_mode,
         )
         self._render_key = render_key
         return self._render_result
 
     # ----------------------------------------------------------
+
+    @staticmethod
+    def _project_complex(hwc: np.ndarray, mode: str) -> np.ndarray:
+        """将复数 HWC 投影为实数浮点数组；NaN/Inf 按逐元素语义保留。"""
+        with np.errstate(invalid="ignore", over="ignore"):
+            if mode == "LOG_MAGNITUDE":
+                return np.log1p(np.abs(hwc))
+            if mode == "PHASE":
+                return np.angle(hwc)
+            if mode == "REAL":
+                return np.asarray(hwc.real, dtype=np.float64)
+            if mode == "IMAG":
+                return np.asarray(hwc.imag, dtype=np.float64)
+            return np.abs(hwc)  # MAGNITUDE（含未知模式的安全回退）
 
     def _render_single(self, hwc: np.ndarray, settings: ViewerSettings):
         channels = hwc.shape[2]

@@ -57,12 +57,36 @@ import config
 from app.main_window import MainWindow
 
 
+# 这些 Qt 参数后面还跟着一个值，需要与该值一并跳过
+_QT_VALUE_FLAGS = {"--platform", "-platform", "--style", "-style", "-display"}
+
+
+def _startup_paths(argv: list[str]) -> list[Path]:
+    """提取命令行中的文件路径；Qt 自身参数（含其取值）直接忽略。
+
+    不存在或非法路径不做过滤，交由 MainWindow 在状态栏给出温和提示。
+    """
+    paths = []
+    skip_value = False
+    for arg in argv:
+        if skip_value:
+            skip_value = False
+            continue
+        if not arg:
+            continue
+        if arg.startswith("-"):
+            skip_value = arg.split("=")[0] in _QT_VALUE_FLAGS and "=" not in arg
+            continue
+        paths.append(Path(arg).expanduser())
+    return paths
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
     app.setOrganizationName("mat-image-viewer")
 
-    window = MainWindow()
+    window = MainWindow(_startup_paths(sys.argv[1:]))
     window.show()
     sys.exit(app.exec())
 

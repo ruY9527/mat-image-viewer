@@ -270,6 +270,41 @@ button:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-vi
   .brand strong { font-size: 11px; }
   .view-actions { display: none; }
 }
+/* 双图对比 */
+.compare-stage { overflow: hidden; }
+.compare-overlay {
+  position: absolute; left: 10px; bottom: 28px; display: flex; gap: 6px; flex-wrap: wrap;
+  pointer-events: none; z-index: 2;
+}
+.compare-panel .compare-modes { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0; }
+.compare-panel .compare-modes .button { flex: 1 1 auto; font-size: 11px; }
+.compare-panel .field-label { display: block; margin: 8px 0 3px; font-size: 11px; color: #8fb8b1; }
+.compare-panel .select-full, .compare-panel .input-full {
+  width: 100%; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--border-soft);
+  background: var(--surface-raised); color: inherit; font-size: 12px;
+}
+.compare-panel input[type='range'] { width: 100%; }
+.compare-panel .compare-swap { width: 100%; margin: 8px 0; justify-content: center; }
+.compare-panel .checkbox-row { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0; }
+.compare-panel .metrics-table { margin-top: 10px; border-top: 1px solid var(--border-soft); padding-top: 8px; }
+.compare-panel .metrics-table > div { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; }
+.compare-panel .metrics-table strong { font-variant-numeric: tabular-nums; }
+.compare-panel .compare-copy { width: 100%; margin-top: 8px; justify-content: center; }
+
+/* P2：直方图与光谱图 */
+.histogram-panel > summary { cursor: pointer; list-style: none; }
+.histogram-panel > summary::-webkit-details-marker { display: none; }
+.histogram-panel > summary::before { content: '▸ '; color: var(--accent); }
+.histogram-panel[open] > summary::before { content: '▾ '; }
+.histogram-svg { display: block; width: 100%; height: 104px; border-radius: 6px; border: 1px solid var(--border-soft); }
+.histogram-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; font-size: 11px; color: #aebdca; }
+.histogram-legend span { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.histogram-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.histogram-log { font-size: 11px; color: #aebdca; margin-top: 6px; }
+.spectrum-svg { display: block; width: 100%; height: 100%; object-fit: contain; }
+.spectrum-panel .field { margin: 6px 8px; }
+.spectrum-panel .field-label { font-size: 11px; color: #8fb8b1; display: block; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
   .spinner { animation-duration: 1.8s; }

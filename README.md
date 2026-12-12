@@ -1,5 +1,7 @@
 # MAT Image Viewer
 
+> 当前版本：**v1.2.0**（桌面版与网页版同步）
+
 科研 `.mat` 图像查看器，提供**桌面版**与**纯浏览器网页版**两套实现：
 
 - **桌面版**：Windows 11 + Python 3.12 + PySide6，可打包为免安装 `MATImageViewer.exe`。
@@ -22,11 +24,11 @@
 
 ### 图像显示
 
-- 二维图像与 HSI / MSI 三维数据显示
+- 二维图像与 HSI / MSI 三维数据显示；struct / cell 内的数值变量递归展开为路径变量
 - Dimension Order：`AUTO` / `HWC` / `CHW`（自动判断，可手动覆盖）
-- Band 滑块与数字框同步切换波段
-- Single Band / RGB Composite 两种显示模式，RGB 三通道逐通道独立归一化
-- 归一化：Min-Max / Percentile（默认 2%~98%）/ None
+- Band 滑块与数字框同步切换波段；桌面版支持 Cine 波段轮播，两端均有 Colorbar
+- Single Band / RGB Composite 两种显示模式，RGB 三通道逐通道独立归一化，并提供 Auto / 自然三通道 / BGR / NIR 假彩 / HSI / AVIRIS 等预设（按通道数自动过滤）
+- 归一化：Min-Max / Percentile（自定义低/高档位，默认 2%~98%）/ Manual（手动 Min/Max）/ None；Gamma 校正 0.20~3.00；256-bin 实时直方图（RGB 叠加、Log Y、拉伸区间标记）
 - Colormap：gray / viridis / plasma / inferno / magma / jet（256 级 LUT，与 matplotlib 一致）
 - Resize：任意目标尺寸，nearest / bilinear / bicubic（半像素中心模型）
 - 滚轮缩放（桌面版 0.1x ~ 10x，网页版 2% ~ 6400%）、拖动平移、双击 Fit；网页版另支持 `1` 原始尺寸与 `+/-` 缩放
@@ -34,8 +36,11 @@
 ### 交互与分析
 
 - Pixel Inspector：悬停实时显示像元坐标与数值，点击锁定
-- 右键点击像元查看光谱曲线（桌面版弹窗，网页版侧栏面板）
-- 多点光谱对比、Cine 循环播放波段、Colorbar 展示归一化区间（网页版）
+- 右键点击像元查看光谱曲线（桌面版非模态多曲线窗口，网页版侧栏面板）
+- ROI 矩形框选平均光谱（±1 std 阴影带）：桌面版「框选 ROI」工具，网页版 `Shift` + 拖拽；自动识别 `wavelength` / `wl` 等 1D 波长向量并可手动切换，支持波长 / 波段索引轴切换
+- 光谱导出：CSV（波长列 + 各曲线均值/标准差）、SVG 矢量图、PNG（网页版 2x DPR，桌面版 300 DPI）
+- 双图联动对比：并排 / 卷帘 / 残差热力图，联动缩放平移、共享或独立拉伸，PSNR / SSIM / RMSE / SAM / ERGAS 指标面板（两端语义一致）
+- 桌面版：命令行传入 `.mat` 路径 / 目录、窗口拖放打开、QSettings 持久化显示偏好、波段与文件快捷键、`Ctrl+C` 复制当前图像
 - 图像导出：桌面版 PNG / JPEG / BMP / TIFF；网页版 PNG / JPEG / WebP / 剪贴板 / 批量 ZIP
 
 ## 项目结构
@@ -52,19 +57,22 @@ mat-image-viewer/
 │   ├── controllers/         # 控制器（GUI 与 Core 之间的桥梁）
 │   ├── widgets/             # 界面组件
 │   ├── dialogs/             # 设置 / 光谱对话框
+│   ├── utils/               # Qt 图像转换（QImage / QPixmap）
 │   └── workers/             # 后台文件加载线程
 ├── core/                    # 数据处理层（不依赖 GUI）
 │   ├── mat_reader.py        # .mat 读取（scipy + h5py 回退）
 │   ├── mat_parser.py        # 变量解析与分块统计
 │   ├── dimension_detector.py # AUTO / HWC / CHW 判断
 │   ├── image_processor.py   # 统一渲染入口与渲染缓存
-│   ├── normalizer.py        # 归一化
-│   └── rgb_composer.py      # RGB 合成
+│   ├── normalizer.py        # 归一化 / Gamma / 直方图
+│   ├── rgb_composer.py      # RGB 合成与预设
+│   ├── compare_metrics.py   # PSNR / SSIM / RMSE / SAM / ERGAS
+│   └── spectrum_analyzer.py # ROI 光谱 / 波长识别 / CSV 导出
 ├── models/                  # 数据模型（ViewerSettings、MatFile、MatVariable）
 ├── utils/                   # 文件 / 图像工具
 ├── tests/                   # 桌面版 pytest 单元测试
 ├── web/                     # 网页版（独立 npm 工程）
-│   ├── src/core/            # 纯 TS 核心：解析、统计、归一化、重采样、导出
+│   ├── src/core/            # 纯 TS 核心：解析、统计、归一化、对比指标、直方图 / ROI、重采样、导出
 │   ├── src/workers/         # Web Worker 解析线程
 │   ├── src/store/           # Zustand 状态与字节级 LRU
 │   ├── src/components/      # 工作台 UI
@@ -113,7 +121,7 @@ pip install -r requirements-dev.txt
 python -m pytest -v
 ```
 
-当前共 37 项用例，覆盖解析、归一化、维度判断、渲染缓存、文件 LRU、异步加载与去抖。其中异步加载与 v7.3 懒加载用例读取 `testdata/` 下的样例文件，而该目录不入库，首次运行前请先补齐：
+当前共 88 项用例，覆盖解析、struct/cell 与复数、归一化 / Gamma / 直方图、ROI 光谱、对比指标、维度判断、渲染缓存、文件 LRU、异步加载、去抖、桌面 GUI 与偏好持久化。其中异步加载与 v7.3 懒加载用例读取 `testdata/` 下的样例文件，而该目录不入库，首次运行前请先补齐：
 
 ```powershell
 New-Item -ItemType Directory -Force testdata | Out-Null
@@ -133,7 +141,7 @@ npm run dev
 常用命令：
 
 ```bash
-npm run test       # Vitest：解析、Python 基准对照、渲染、LRU、导出
+npm run test       # Vitest：解析、Python 基准对照、渲染、LRU、导出、对比指标与 P2 核心（104 项）
 npm run build      # TypeScript 类型检查 + Vite 生产构建
 npm run preview    # 本地预览生产产物
 npm run test:e2e   # Playwright 端到端（需先安装浏览器或使用本机 Chrome）

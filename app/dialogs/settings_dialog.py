@@ -5,6 +5,7 @@
 
 from pathlib import Path
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -56,6 +57,10 @@ class SettingsDialog(QDialog):
         )
         form.addRow("缓存内存上限 (MB)", self.spin_cache_mb)
 
+        self.btn_reset = QPushButton("恢复默认设置")
+        self.btn_reset.clicked.connect(self._restore_defaults)
+        form.addRow(self.btn_reset)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
@@ -63,6 +68,47 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    @property
+    def _store(self) -> QSettings:
+        parent = self.parent()
+        store = getattr(parent, "_settings_store", None)
+        return store if store is not None else QSettings(
+            "mat-image-viewer", "MATImageViewer"
+        )
+
+    def _restore_defaults(self):
+        """清空持久化偏好并回到 config.FACTORY_DEFAULTS。"""
+        defaults = config.FACTORY_DEFAULTS
+        self._store.clear()
+        self.edit_path.setText(defaults["DEFAULT_PATH"])
+        self.chk_recursive.setChecked(defaults["RECURSIVE_SEARCH"])
+        self.spin_cache_items.setValue(defaults["FILE_CACHE_MAX_ITEMS"])
+        self.spin_cache_mb.setValue(defaults["FILE_CACHE_MAX_MB"])
+
+        config.DEFAULT_PATH = defaults["DEFAULT_PATH"]
+        config.RECURSIVE_SEARCH = defaults["RECURSIVE_SEARCH"]
+        parent = self.parent()
+        controller = getattr(parent, "file_controller", None)
+        if controller is not None:
+            controller.set_limits(
+                defaults["FILE_CACHE_MAX_ITEMS"], defaults["FILE_CACHE_MAX_MB"]
+            )
+            controller.clear_cache()
+        settings = getattr(parent, "settings", None)
+        panel = getattr(parent, "parameter_panel", None)
+        if settings is not None:
+            settings.dimension_mode = defaults["DIMENSION_MODE"]
+            settings.colormap = defaults["COLORMAP"]
+            settings.normalize = defaults["NORMALIZE"]
+            settings.normalize_mode = defaults["NORMALIZE_MODE"]
+            settings.percentile_low = defaults["PERCENTILE_LOW"]
+            settings.percentile_high = defaults["PERCENTILE_HIGH"]
+            settings.interpolation = defaults["INTERPOLATION"]
+            settings.show_colorbar = defaults["SHOW_COLORBAR"]
+            settings.complex_mode = defaults["COMPLEX_MODE"]
+        if panel is not None:
+            panel.sync_from_settings()
 
     def _browse(self):
         folder = QFileDialog.getExistingDirectory(
@@ -83,4 +129,6 @@ class SettingsDialog(QDialog):
             )
             # 修改上限后主动释放已缓存文件，下一次访问重新读取
             controller.clear_cache()
+            controller.save_preferences(self._store)
+            self._store.sync()
         super().accept()

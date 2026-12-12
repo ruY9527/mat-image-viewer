@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileBox, FlaskConical } from 'lucide-react';
 import { CineMode } from './components/CineMode';
 import { Colorbar } from './components/Colorbar';
+import { ComparePanel } from './components/ComparePanel';
+import { CompareViewer, type CompareViewerHandle } from './components/CompareViewer';
 import { ExportDialog } from './components/ExportDialog';
 import { FileDropzone } from './components/FileDropzone';
 import { ImageViewer, type ImageViewerHandle } from './components/ImageViewer';
@@ -24,12 +26,15 @@ function formatBytes(bytes: number): string {
 
 export default function App() {
   const viewer = useRef<ImageViewerHandle>(null);
+  const compareViewer = useRef<CompareViewerHandle>(null);
   const [openRequest, setOpenRequest] = useState(0);
   const [folderRequest, setFolderRequest] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
   // 光谱面板的开关放在 store 里，右键取谱时核心状态可以直接打开它。
   const spectrumOpen = useViewerStore((state) => state.spectrumOpen);
   const setSpectrumOpen = useViewerStore((state) => state.setSpectrumOpen);
+  const compareEnabled = useViewerStore((state) => state.compare.enabled);
+  const toggleCompare = useViewerStore((state) => state.toggleCompare);
   const files = useViewerStore((state) => state.files);
   const currentFileId = useViewerStore((state) => state.currentFileId);
   const result = useViewerStore((state) => state.result);
@@ -39,6 +44,18 @@ export default function App() {
   const loadFiles = useViewerStore((state) => state.loadFiles);
   const updateSettings = useViewerStore((state) => state.updateSettings);
   const clearInspection = useViewerStore((state) => state.clearInspection);
+
+  const fitActive = useCallback(() => {
+    if (compareEnabled) compareViewer.current?.fit();
+    else viewer.current?.fit();
+  }, [compareEnabled]);
+  const actualActive = useCallback(() => {
+    if (!compareEnabled) viewer.current?.actualSize();
+  }, [compareEnabled]);
+  const zoomActive = useCallback((factor: number) => {
+    if (compareEnabled) compareViewer.current?.zoom(factor);
+    else viewer.current?.zoom(factor);
+  }, [compareEnabled]);
 
   const reportError = useCallback((message: string) => {
     useViewerStore.setState({ error: message, loading: false, loadingName: null });
@@ -121,6 +138,11 @@ export default function App() {
         else setOpenRequest((value) => value + 1);
         return;
       }
+      if (event.shiftKey && key === 'c' && result) {
+        event.preventDefault();
+        toggleCompare();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && (key === 's' || key === 'c') && result) {
         event.preventDefault();
         if (key === 's') setExportOpen(true);
@@ -151,7 +173,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [clearInspection, currentFileId, files, handleCopy, result, selectFile, settings.band_index, updateSettings]);
+  }, [clearInspection, currentFileId, files, handleCopy, result, selectFile, settings.band_index, toggleCompare, updateSettings]);
 
   return (
     <FileDropzone onFiles={handleFiles} onError={reportError}>
@@ -162,9 +184,11 @@ export default function App() {
           canExport={Boolean(result) && !loading}
           onFiles={handleFiles}
           onSample={handleSample}
-          onFit={() => viewer.current?.fit()}
-          onActual={() => viewer.current?.actualSize()}
-          onZoom={(factor) => viewer.current?.zoom(factor)}
+          onFit={fitActive}
+          onActual={actualActive}
+          onZoom={zoomActive}
+          onCompare={() => toggleCompare()}
+          compareOpen={compareEnabled}
           onCopy={() => void handleCopy()}
           onExport={() => setExportOpen(true)}
           onBatch={() => void handleBatch()}
@@ -187,11 +211,14 @@ export default function App() {
             <div className="local-note"><FlaskConical size={14} /><span>本地解析<br /><small>不上传，不写入服务器</small></span></div>
           </aside>
           <section className="center-workspace">
-            <ImageViewer ref={viewer} onOpen={() => setOpenRequest((value) => value + 1)} />
-            {settings.show_colorbar && <Colorbar />}
+            {compareEnabled
+              ? <CompareViewer ref={compareViewer} />
+              : <ImageViewer ref={viewer} onOpen={() => setOpenRequest((value) => value + 1)} />}
+            {!compareEnabled && settings.show_colorbar && <Colorbar />}
             {spectrumOpen && <SpectrumPanel onClose={() => setSpectrumOpen(false)} />}
           </section>
           <aside className="sidebar sidebar-right" aria-label="显示参数与像素">
+            <ComparePanel />
             <ParameterPanel />
             <PixelInspector />
             <CineMode />
