@@ -5,7 +5,7 @@ type FakeRequest = {
   id: string;
   type: 'parse' | 'load' | 'release';
   fileId: string;
-  input?: { name: string; data: ArrayBuffer; path?: string };
+  input?: { name: string; data: ArrayBuffer; companion?: { name: string; data: ArrayBuffer }; path?: string };
   variableName?: string;
 };
 
@@ -80,6 +80,33 @@ describe('ParserClient Worker 协议', () => {
 
     await client.release(file.id);
     expect(worker.messages.at(-1)).toMatchObject({ type: 'release', fileId: file.id });
+    client.terminate();
+  });
+
+  it('为通用 HDF5 安装 loader，并在一次 ENVI 请求中转移头文件与 companion', async () => {
+    const worker = new FakeWorker((message) => ({
+      id: message.id,
+      type: 'parse',
+      file: {
+        id: message.fileId,
+        name: message.input!.name,
+        size: message.input!.data.byteLength,
+        format: message.input!.name.endsWith('.h5') ? 'h5' : 'envi',
+        variables: [{ name: 'cube', shape: [1], dtype: 'float32' }],
+      },
+    }));
+    const client = new ParserClient(() => worker as unknown as Worker);
+    const h5 = await client.parse({ name: 'cube.h5', data: new ArrayBuffer(8) });
+    expect(h5.variables[0].loader).toBeTypeOf('function');
+
+    const header = new ArrayBuffer(4);
+    const raw = new ArrayBuffer(12);
+    const envi = await client.parse({
+      name: 'cube.hdr', data: header, companion: { name: 'cube.raw', data: raw },
+    });
+    expect(envi.format).toBe('envi');
+    expect(envi.variables[0].loader).toBeUndefined();
+    expect(worker.transfers[1]).toEqual([header, raw]);
     client.terminate();
   });
 

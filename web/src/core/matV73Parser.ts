@@ -111,8 +111,8 @@ function isNodeRuntime(): boolean {
  * 写 `/` 在非 root 的 CI（如 GitHub Actions ubuntu-latest）会报 Operation not permitted，
  * 因此 Node 下必须落到系统临时目录。
  */
-async function createVirtualPath(sequence: number): Promise<string> {
-  const fileName = `mat-image-${Date.now()}-${sequence}.mat`;
+async function createVirtualPath(sequence: number, extension = '.mat'): Promise<string> {
+  const fileName = `mat-image-${Date.now()}-${sequence}${extension}`;
   if (!isNodeRuntime()) return `/${fileName}`;
   const osSpecifier = 'node:os';
   const pathSpecifier = 'node:path';
@@ -124,9 +124,9 @@ async function createVirtualPath(sequence: number): Promise<string> {
 }
 
 /** 每次懒加载都重新建立临时 HDF5 文件，并在 finally 中关闭与删除。 */
-async function withH5File<T>(bytes: Uint8Array, action: (file: H5File) => T): Promise<T> {
+async function withH5File<T>(bytes: Uint8Array, action: (file: H5File) => T, extension = '.mat'): Promise<T> {
   const { h5, FS } = await loadH5();
-  const virtualPath = await createVirtualPath(fileSequence += 1);
+  const virtualPath = await createVirtualPath(fileSequence += 1, extension);
   FS.writeFile(virtualPath, bytes);
   let file: H5File | undefined;
   try {
@@ -150,11 +150,11 @@ function isH5Group(node: H5Node): node is H5Group {
 }
 
 /** 递归收集普通数值 Dataset；保留完整路径，任何层级均跳过 MATLAB 保留组。 */
-function collectVariables(file: H5File, bytes: Uint8Array): MatVariable[] {
+function collectVariables(file: H5File, bytes: Uint8Array, matlabLayout = true): MatVariable[] {
   const result: MatVariable[] = [];
   const visit = (group: H5Group, prefix = '') => {
     for (const name of group.keys()) {
-      if (name === '#refs#' || name === '#subsystem#') continue;
+      if (matlabLayout && (name === '#refs#' || name === '#subsystem#')) continue;
       const path = prefix ? `${prefix}/${name}` : name;
       const node = group.get(name);
       if (isH5Group(node)) {
@@ -169,12 +169,13 @@ function collectVariables(file: H5File, bytes: Uint8Array): MatVariable[] {
         continue; // HDF5 字符串、引用与非数值 compound 不进入图像变量列表。
       }
       const storedShape = node.shape.slice();
-      const shape = squeezeShape(storedShape.slice().reverse());
+      const shape = squeezeShape(matlabLayout ? storedShape.slice().reverse() : storedShape);
       const loader = () => withH5File(bytes, (loadingFile) => {
         const dataset = loadingFile.get(path);
         if (!dataset || isH5Group(dataset)) throw new Error(`HDF5 Dataset ${path} 读取失败`);
-        return transposeFromHdf5(dataset.value, storedShape);
-      });
+        if (matlabLayout) return transposeFromHdf5(dataset.value, storedShape);
+        return { data: dataset.value, shape: squeezeShape(storedShape) };
+      }, matlabLayout ? '.mat' : '.h5');
       result.push({ name: path, shape, dtype, loader });
     }
   };
@@ -186,4 +187,11 @@ export async function parseMatV73(input: ArrayBuffer | Uint8Array, name = 'local
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const variables = await withH5File(bytes, (file) => collectVariables(file, bytes));
   return { name, size: bytes.byteLength, format: 'v7.3', variables };
+}
+
+/** Generic HDF5 keeps the on-disk C Row-Major axes; only MATLAB v7.3 reverses them. */
+export async function parseHdf5(input: ArrayBuffer | Uint8Array, name = 'local.h5'): Promise<MatFile> {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const variables = await withH5File(bytes, (file) => collectVariables(file, bytes, false), '.h5');
+  return { name, size: bytes.byteLength, format: 'h5', variables };
 }

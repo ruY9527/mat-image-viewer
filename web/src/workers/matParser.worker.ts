@@ -1,4 +1,4 @@
-import { ensureVariableLoaded, parseMat } from '../core/matReader';
+import { ensureVariableLoaded, readDataFile } from '../core/matReader';
 import type { CachedMatFile, MatInput } from './parserClient';
 
 interface ParseRequest {
@@ -55,13 +55,13 @@ function errorResponse(id: string, error: unknown): void {
 }
 
 async function handleParse(request: ParseRequest): Promise<void> {
-  const parsed = await parseMat(request.input.data, request.input.name);
+  const parsed = await readDataFile(request.input);
   const file: CachedMatFile = {
     ...parsed,
     id: request.fileId,
     path: request.input.path,
   };
-  if (file.format === 'v7.3') {
+  if (file.format === 'v7.3' || file.format === 'h5') {
     originalFiles.set(file.id, file);
     post({ id: request.id, type: 'parse', file: metadataOnly(file) });
     return;

@@ -13,8 +13,11 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QFileDialog, QWidget
 
 import config
-from core.mat_reader import MatReadError, MatReader
+from core.mat_reader import MatReadError
+from core.readers.base import ReaderError
+from core.readers.registry import ReaderRegistry
 from models.mat_file import MatFile
+from utils.file_utils import find_data_files
 
 
 class FileController:
@@ -24,7 +27,7 @@ class FileController:
         max_mb: int = config.FILE_CACHE_MAX_MB,
         on_cache_changed: Callable[[int], None] | None = None,
     ):
-        self.reader = MatReader()
+        self.reader = ReaderRegistry()
         self._cache: OrderedDict[str, MatFile] = OrderedDict()
         self._cache_bytes = 0
         self.max_items = max(1, int(max_items))
@@ -38,15 +41,15 @@ class FileController:
     def ask_open_file(self, parent: QWidget | None = None) -> Path | None:
         path, _ = QFileDialog.getOpenFileName(
             parent,
-            "打开 MAT 文件",
+            "打开数据文件",
             config.DEFAULT_PATH,
-            "MAT 文件 (*.mat);;所有文件 (*)",
+            self.reader.file_dialog_filter(),
         )
         return Path(path) if path else None
 
     def ask_open_folder(self, parent: QWidget | None = None) -> list[Path]:
         folder = QFileDialog.getExistingDirectory(
-            parent, "选择包含 MAT 文件的文件夹", config.DEFAULT_PATH
+            parent, "选择包含数据文件的文件夹", config.DEFAULT_PATH
         )
         if not folder:
             return []
@@ -54,12 +57,8 @@ class FileController:
 
     @staticmethod
     def list_mat_files(folder: str | Path) -> list[Path]:
-        """列出文件夹内的 .mat 文件，按名称排序"""
-        folder = Path(folder)
-        pattern = "**/*.mat" if config.RECURSIVE_SEARCH else "*.mat"
-        return sorted(
-            p for p in folder.glob(pattern) if p.is_file() and p.stat().st_size > 0
-        )
+        """旧名称兼容：列出文件夹内全部受支持的数据文件。"""
+        return find_data_files(folder, recursive=config.RECURSIVE_SEARCH)
 
     # ----------------------------------------------------------
     # 偏好持久化（QSettings）
@@ -196,6 +195,6 @@ class FileController:
 
     @staticmethod
     def error_text(exc: Exception) -> str:
-        if isinstance(exc, MatReadError):
+        if isinstance(exc, (MatReadError, ReaderError)):
             return str(exc)
-        return f"读取 MAT 文件时发生未知错误：\n{exc}"
+        return f"读取数据文件时发生未知错误：\n{exc}"

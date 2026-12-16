@@ -5,13 +5,15 @@ import { HwcView, type Layout } from './dimensionDetector';
 import { applyGamma, normalizeBand, normalizeRgb } from './normalizer';
 import { resizeRaster, type RasterPlane } from './resizer';
 import { composeRgb } from './rgbComposer';
-import { computeBandStatistics, computeViewStatistics } from './statistics';
+import { computeBandStatistics, computeStatistics } from './statistics';
 
 export interface RenderResult {
   raster: RasterPlane;
   layout: Layout;
   view: HwcView;
   band: number;
+  frame: number;
+  frames: number;
   bandsUsed: number[];
   stats: Statistics;
   bandStats: Statistics;
@@ -24,7 +26,9 @@ export function applyComplexMode(
   mode: ViewerSettings['complex_mode'],
 ): HwcView {
   if (!view.imag || mode === 'REAL') {
-    return mode === 'REAL' ? new HwcView(view.data, view.shape, view.mode) : view;
+    return mode === 'REAL'
+      ? new HwcView(view.data, view.shape, view.mode, undefined, view.frameIndex)
+      : view;
   }
   const output = new Float64Array(view.data.length);
   for (let index = 0; index < output.length; index += 1) {
@@ -39,7 +43,7 @@ export function applyComplexMode(
           ? Math.log1p(Math.hypot(real, imaginary))
           : Math.hypot(real, imaginary);
   }
-  return new HwcView(output, view.shape, view.mode);
+  return new HwcView(output, view.shape, view.mode, undefined, view.frameIndex);
 }
 
 /** 显示转换与桌面版 to_uint8 一致：截断、有符号映射、NaN/Inf 隔离。 */
@@ -105,16 +109,16 @@ export class ImageProcessor {
     if (this.source !== variable || this.viewKey !== viewKey || !this.cachedView || !this.cachedStats) {
       const rawView = HwcView.fromVariable(variable, settings.dimension_mode);
       this.cachedView = applyComplexMode(rawView, settings.complex_mode);
-      this.cachedStats = computeViewStatistics(this.cachedView);
+      this.cachedStats = computeStatistics(this.cachedView.data);
       this.source = variable;
       this.viewKey = viewKey;
       this.renderKey = '';
       this.cachedResult = undefined;
     }
-    const view = this.cachedView;
+    const baseView = this.cachedView;
     const stats = this.cachedStats;
     const renderKey = [
-      viewKey, settings.display_mode, settings.band_index, settings.red_band,
+      viewKey, settings.frame_index, settings.display_mode, settings.band_index, settings.red_band,
       settings.green_band, settings.blue_band, settings.normalize,
       settings.normalize_mode, settings.percentileLow, settings.percentileHigh,
       settings.manualMin, settings.manualMax, settings.gamma,
@@ -123,6 +127,9 @@ export class ImageProcessor {
     ].join(':');
     if (renderKey === this.renderKey && this.cachedResult) return this.cachedResult;
 
+    const view = new HwcView(
+      baseView.data, baseView.shape, baseView.mode, undefined, settings.frame_index,
+    );
     let raster: RasterPlane;
     let band = -1;
     let bandsUsed: number[];
@@ -160,6 +167,8 @@ export class ImageProcessor {
       layout: view.layout,
       view,
       band,
+      frame: view.frameIndex,
+      frames: view.frames,
       bandsUsed,
       stats,
       bandStats: computeBandStatistics(view, bandsUsed[0]),

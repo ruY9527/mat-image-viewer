@@ -8,6 +8,7 @@ export type ComplexMode = 'MAGNITUDE' | 'LOG_MAGNITUDE' | 'PHASE' | 'REAL' | 'IM
 export interface ViewerSettings {
   dimension_mode: DimensionMode;
   band_index: number;
+  frame_index: number;
   display_mode: DisplayMode;
   red_band: number;
   green_band: number;
@@ -31,6 +32,7 @@ export interface ViewerSettings {
 export const DEFAULT_SETTINGS: ViewerSettings = {
   dimension_mode: 'AUTO',
   band_index: 15,
+  frame_index: 0,
   display_mode: 'SINGLE_BAND',
   red_band: 20,
   green_band: 10,

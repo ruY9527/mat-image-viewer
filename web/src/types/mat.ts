@@ -41,7 +41,8 @@ export interface MatVariable {
 export interface MatFile {
   name: string;
   size: number;
-  format: 'v5' | 'v7.3';
+  /** MAT v5/v7.3 and Stage 2 scientific data formats. */
+  format: 'v5' | 'v7.3' | 'npy' | 'npz' | 'h5' | 'tiff' | 'envi';
   variables: MatVariable[];
   parseTime?: number;
 }
@@ -61,6 +62,6 @@ export function variableBytes(variable: MatVariable): number {
 
 export function matFileBytes(file: MatFile): number {
   const loadedBytes = file.variables.reduce((total, variable) => total + variableBytes(variable), 0);
-  // v7.3 的懒加载闭包/Worker 始终保留原始 HDF5 字节；v5 的输入缓冲区已转移并释放。
-  return loadedBytes + (file.format === 'v7.3' ? file.size : 0);
+  // v7.3/通用 HDF5 的懒加载闭包或 Worker 保留原始字节；其余格式已完整解析。
+  return loadedBytes + (file.format === 'v7.3' || file.format === 'h5' ? file.size : 0);
 }

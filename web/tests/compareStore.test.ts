@@ -82,4 +82,43 @@ describe('compare store', () => {
     expect(useViewerStore.getState().compare.metrics).not.toBe(before);
     expect(useViewerStore.getState().compare.metrics?.dataRange).toBe(255);
   });
+
+  it('A/B 共用 frame_index 并分别 clamp，帧变化进入指标键', async () => {
+    useViewerStore.getState().clearCache();
+    useViewerStore.setState({ settings: { ...DEFAULT_SETTINGS, dimension_mode: 'HWC' } });
+    const a: CachedMatFile = {
+      id: 'id-a4', name: 'a4', path: 'folder/a4.mat', size: 8, format: 'v5',
+      variables: [{
+        name: 'A', shape: [2, 2, 2, 3], dtype: 'float64',
+        data: Float64Array.from({ length: 24 }, (_, index) => index),
+      }],
+    };
+    const b: CachedMatFile = {
+      id: 'id-b3', name: 'b3', path: 'folder/b3.mat', size: 8, format: 'v5',
+      variables: [{
+        name: 'B', shape: [1, 2, 2, 3], dtype: 'float64',
+        data: Float64Array.from({ length: 12 }, (_, index) => index),
+      }],
+    };
+    mocks.parse.mockImplementation(async (item: MatInput) => item.name === 'a4' ? a : b);
+    await useViewerStore.getState().loadFiles([
+      { name: 'a4', data: new ArrayBuffer(8) },
+      { name: 'b3', data: new ArrayBuffer(8) },
+    ]);
+    await useViewerStore.getState().selectFile('id-a4');
+    useViewerStore.getState().toggleCompare();
+    await useViewerStore.getState().selectSecondarySource('id-b3', 'B');
+    const before = useViewerStore.getState().compare.metrics;
+    const beforeKey = useViewerStore.getState().compare.metricsKey;
+
+    useViewerStore.getState().updateSettings({ frame_index: 1 });
+    const state = useViewerStore.getState();
+    expect(state.settings.frame_index).toBe(1);
+    expect(state.result?.view.frameIndex).toBe(1);
+    expect(state.result?.view.sample(0, 0, 0)).toBe(12);
+    expect(state.compare.secondaryResult?.view.frames).toBe(1);
+    expect(state.compare.secondaryResult?.view.frameIndex).toBe(0);
+    expect(state.compare.metricsKey).not.toBe(beforeKey);
+    expect(state.compare.metrics).not.toBe(before);
+  });
 });

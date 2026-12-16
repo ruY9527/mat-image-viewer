@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
-from core.mat_reader import MatReader
+from core.readers.registry import ReaderRegistry
 
 
 class FileLoaderSignals(QObject):
@@ -23,7 +23,7 @@ class FileLoadWorker(QRunnable):
         super().__init__()
         self.path = Path(path)
         self.request_id = int(request_id)
-        self.reader = reader if reader is not None else MatReader()
+        self.reader = reader if reader is not None else ReaderRegistry()
         self.signals = FileLoaderSignals()
 
     @Slot()

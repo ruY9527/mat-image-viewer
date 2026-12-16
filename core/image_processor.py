@@ -37,6 +37,8 @@ class RenderResult:
     display_range: tuple[float, float] | None = None  # 单波段归一化物理区间
     raw_hwc: np.ndarray | None = None   # 复数投影前的原始 HWC（供像素面板）
     complex_mode: str | None = None     # 实际使用的复数投影模式
+    frame: int = 0                      # 实际渲染帧（越界请求已钳位）
+    frames: int = 1                     # squeeze 后张量的总帧数
 
 
 class ImageProcessor:
@@ -48,29 +50,45 @@ class ImageProcessor:
         self._composer = RGBComposer()
         self._data_ref: np.ndarray | None = None
         self._hwc_key: tuple | None = None
-        # (投影后的 HWC, layout, stats, 原始复数 HWC 或 None)
+        # (当前帧 HWC, layout, 全局 stats, 当前帧原始复数 HWC, frame, frames)
         self._hwc_value: tuple | None = None
+        self._stats_key: tuple | None = None
+        self._stats_value: dict | None = None
         self._render_key: tuple | None = None
         self._render_result: RenderResult | None = None
 
     def render(self, data: np.ndarray, settings: ViewerSettings) -> RenderResult:
         data = np.asarray(data)
+        squeezed = np.squeeze(data)
         is_complex = np.iscomplexobj(data)
         complex_mode = settings.complex_mode if is_complex else None
-        data_key = (id(data), settings.dimension_mode, complex_mode)
+        frames = self._detector.frame_count(squeezed.shape)
+        frame = max(0, min(frames - 1, int(settings.frame_index)))
+        data_key = (id(data), settings.dimension_mode, complex_mode, frame)
+        stats_key = (id(data), settings.dimension_mode, complex_mode)
         if data_key != self._hwc_key or self._data_ref is not data:
             hwc, layout = self._detector.to_hwc(
-                np.squeeze(data), settings.dimension_mode
+                squeezed, settings.dimension_mode, frame_index=frame
             )
             raw_hwc = hwc if is_complex else None
             if is_complex:
                 hwc = self._project_complex(hwc, settings.complex_mode)
+            if stats_key != self._stats_key or self._data_ref is not data:
+                # 统计始终覆盖整个张量；布局置换不改变统计值，4D 无需复制成 HWC。
+                stats_source = (
+                    self._project_complex(squeezed, settings.complex_mode)
+                    if is_complex else squeezed
+                )
+                self._stats_key = stats_key
+                self._stats_value = self._statistics(stats_source)
             self._data_ref = data
             self._hwc_key = data_key
-            self._hwc_value = (hwc, layout, self._statistics(hwc), raw_hwc)
+            self._hwc_value = (
+                hwc, layout, self._stats_value, raw_hwc, frame, frames
+            )
             self._render_key = None
             self._render_result = None
-        hwc, layout, stats, raw_hwc = self._hwc_value
+        hwc, layout, stats, raw_hwc, frame, frames = self._hwc_value
 
         render_key = (
             data_key,
@@ -143,6 +161,8 @@ class ImageProcessor:
             display_range=display_range,
             raw_hwc=raw_hwc,
             complex_mode=complex_mode,
+            frame=frame,
+            frames=frames,
         )
         self._render_key = render_key
         return self._render_result
@@ -197,3 +217,6 @@ class ImageProcessor:
 
     def channel_count(self, data: np.ndarray, mode: str = "AUTO") -> int:
         return self._detector.channel_count(np.squeeze(data).shape, mode)
+
+    def frame_count(self, data: np.ndarray) -> int:
+        return self._detector.frame_count(np.squeeze(data).shape)

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "aegis.schema.v0",
+  "requestedOutcome": "按规划完成四阶段双端功能、全量测试构建和发布文档",
+  "goal": "交付可用且经验证的 v1.3.0",
+  "successEvidence": [
+    "每阶段88+ pytest与104+ Vitest全过且Web构建通过"
+  ],
+  "stopCondition": "四阶段验收完成且版本文档更新",
+  "nonGoals": [],
+  "scope": "Stage 1 4D；Stage 2 Reader Registry；Stage 3 Inset/Batch/GIF；Stage 4 Label/Profile/Signed Diff/Release",
+  "changeKinds": [
+    "feature"
+  ],
+  "riskHints": []
+}

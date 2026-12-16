@@ -36,7 +36,7 @@ class SettingsDialog(QDialog):
         path_row.addWidget(btn_browse)
         form.addRow("默认路径", path_row)
 
-        self.chk_recursive = QCheckBox("递归搜索子目录中的 .mat 文件")
+        self.chk_recursive = QCheckBox("递归搜索子目录中的数据文件")
         self.chk_recursive.setChecked(config.RECURSIVE_SEARCH)
         form.addRow(self.chk_recursive)
 

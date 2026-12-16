@@ -1,4 +1,4 @@
-"""MAT 文件数据模型"""
+"""统一数据文件模型（MAT、NumPy、HDF5、TIFF、ENVI）。"""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,7 +10,7 @@ from models.mat_variable import MatVariable
 class MatFile:
     path: Path
     variables: list = field(default_factory=list)
-    # "scipy" 表示 v7.2 及以下; "hdf5" 表示 MATLAB v7.3
+    # scipy=MAT v7.2 及以下；hdf5=MAT v7.3；其余为通用格式标识。
     format: str = "scipy"
 
     @property
@@ -27,7 +27,7 @@ class MatFile:
         raise KeyError(f"变量不存在: {name}")
 
     def image_variables(self) -> list:
-        """仅返回可作为图像显示的二维/三维变量"""
+        """仅返回可作为图像显示的二维/三维/四维变量。"""
         return [v for v in self.variables if v.is_image_like]
 
     @property

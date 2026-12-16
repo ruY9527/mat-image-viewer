@@ -42,7 +42,10 @@ export function StatusBar() {
           <span>
             {result.sourceWidth} × {result.sourceHeight} → {result.raster.width} × {result.raster.height}
           </span>
-          <span>布局：{result.layout}</span>
+          <span>
+            布局：{result.layout}{result.frames > 1 ? ` (N=${result.frames}, C=${result.view.channels})` : ''}
+          </span>
+          {result.frames > 1 && <span>Frame {result.frame} / {result.frames}</span>}
         </div>
       )}
 

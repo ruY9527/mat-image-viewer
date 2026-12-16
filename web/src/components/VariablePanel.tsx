@@ -66,7 +66,7 @@ export function VariablePanel() {
       </div>
 
       {!currentFile ? (
-        <p className="status-message">尚未选择 MAT 文件。</p>
+        <p className="status-message">尚未选择数据文件。</p>
       ) : currentFile.variables.length === 0 ? (
         <p className="status-message">当前文件没有变量。</p>
       ) : (

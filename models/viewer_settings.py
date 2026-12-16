@@ -4,9 +4,10 @@
 GUI 只负责修改字段，渲染统一通过 ImageProcessor。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import config
+from models.inset import InsetBox
 
 
 @dataclass
@@ -14,6 +15,7 @@ class ViewerSettings:
     dimension_mode: str = config.DIMENSION_MODE
 
     band_index: int = config.BAND_INDEX
+    frame_index: int = config.FRAME_INDEX
 
     display_mode: str = config.DISPLAY_MODE
 
@@ -53,3 +55,7 @@ class ViewerSettings:
     compare_diff_gain: float = config.COMPARE_DIFF_GAIN
     compare_data_range: float | None = config.COMPARE_DATA_RANGE
     compare_ergas_ratio: float = config.COMPARE_ERGAS_RATIO
+
+    # 论文局部放大框（原图坐标；不属于核心数值渲染缓存键）
+    insets_enabled: bool = config.INSET_ENABLED
+    insets: list[InsetBox] = field(default_factory=list)

@@ -81,8 +81,10 @@ class MatVariable:
 
     @property
     def is_image_like(self) -> bool:
-        """二维或三维数组才视为可显示的图像数据，不触发数据读取。"""
-        return self.ndim in (2, 3)
+        """squeeze 后为 2D/3D/4D 的数组可显示，不触发懒数据读取。"""
+        if self.ndim in (2, 3):
+            return True  # 保留旧版对含 singleton 的 2D/3D 变量过滤语义
+        return sum(size != 1 for size in self._shape) in (2, 3, 4)
 
     def ensure_loaded(self) -> np.ndarray:
         """加载并缓存真实数组，后续访问复用同一对象。"""

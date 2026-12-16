@@ -39,6 +39,7 @@ class ParameterPanel(QScrollArea):
         super().__init__(parent)
         self.settings = settings
         self._channels = 1
+        self._frames = 1
         self._updating = False
         self._band_timer = QTimer(self)
         self._band_timer.setSingleShot(True)
@@ -52,6 +53,7 @@ class ParameterPanel(QScrollArea):
         layout.addWidget(self._build_dimension_group())
         layout.addWidget(self._build_display_mode_group())
         layout.addWidget(self._build_band_group())
+        layout.addWidget(self._build_frame_group())
         layout.addWidget(self._build_rgb_group())
         layout.addWidget(self._build_normalize_group())
         layout.addWidget(self._build_enhance_group())
@@ -114,6 +116,9 @@ class ParameterPanel(QScrollArea):
         self.btn_cine = QPushButton("▶ 播放")
         self.btn_cine.setCheckable(True)
         self.btn_cine.toggled.connect(self._on_cine_toggled)
+        self.combo_cine_dimension = QComboBox()
+        self.combo_cine_dimension.addItems(("Band", "Frame"))
+        self.combo_cine_dimension.setToolTip("选择 Cine 轮播维度：波段或 4D 帧")
         self.combo_fps = QComboBox()
         self.combo_fps.addItems(str(fps) for fps in config.CINE_FPS_OPTIONS)
         self.combo_fps.setCurrentText(str(config.CINE_DEFAULT_FPS))
@@ -122,6 +127,7 @@ class ParameterPanel(QScrollArea):
         self.chk_loop.setChecked(True)
         self.chk_loop.toggled.connect(self.cine_loop_changed.emit)
         cine_row.addWidget(self.btn_cine)
+        cine_row.addWidget(self.combo_cine_dimension)
         cine_row.addWidget(self.combo_fps)
         cine_row.addWidget(self.chk_loop)
         form.addRow("Cine", cine_row)
@@ -130,6 +136,25 @@ class ParameterPanel(QScrollArea):
         self.band_spin.valueChanged.connect(self.band_slider.setValue)
         self.band_slider.valueChanged.connect(self._on_band_changed)
         return self.band_group
+
+    def _build_frame_group(self) -> QGroupBox:
+        self.frame_group = QGroupBox("Frame / Batch")
+        form = QFormLayout(self.frame_group)
+        row = QHBoxLayout()
+        self.frame_slider = QSlider(Qt.Orientation.Horizontal)
+        self.frame_spin = QSpinBox()
+        self.frame_slider.setRange(0, 0)
+        self.frame_spin.setRange(0, 0)
+        row.addWidget(self.frame_slider)
+        row.addWidget(self.frame_spin)
+        form.addRow(row)
+        self.frame_label = QLabel("Frame 0 / 0")
+        form.addRow(self.frame_label)
+        self.frame_slider.valueChanged.connect(self.frame_spin.setValue)
+        self.frame_spin.valueChanged.connect(self.frame_slider.setValue)
+        self.frame_slider.valueChanged.connect(self._on_frame_changed)
+        self.frame_group.setVisible(False)
+        return self.frame_group
 
     def _build_rgb_group(self) -> QGroupBox:
         self.rgb_group = QGroupBox("RGB Composite")
@@ -280,6 +305,7 @@ class ParameterPanel(QScrollArea):
             else:
                 self.rb_single.setChecked(True)
             self.band_slider.setValue(s.band_index)
+            self.frame_slider.setValue(s.frame_index)
             self.spin_r.setValue(s.red_band)
             self.spin_g.setValue(s.green_band)
             self.spin_b.setValue(s.blue_band)
@@ -315,6 +341,7 @@ class ParameterPanel(QScrollArea):
                 break
         s.display_mode = "RGB" if self.rb_rgb.isChecked() else "SINGLE_BAND"
         s.band_index = self.band_slider.value()
+        s.frame_index = self.frame_slider.value()
         s.red_band = self.spin_r.value()
         s.green_band = self.spin_g.value()
         s.blue_band = self.spin_b.value()
@@ -385,6 +412,42 @@ class ParameterPanel(QScrollArea):
 
     def has_enough_channels_for_rgb(self) -> bool:
         return self._channels >= 3
+
+    def update_frame_count(self, frames: int, reset_frame: bool = False):
+        """同步 4D 帧范围；仅多帧数据可见，不发出递归渲染信号。"""
+        self._frames = max(1, int(frames))
+        maximum = self._frames - 1
+        self._updating = True
+        try:
+            self.frame_slider.setRange(0, maximum)
+            self.frame_spin.setRange(0, maximum)
+            value = 0 if reset_frame else min(self.settings.frame_index, maximum)
+            self.frame_slider.setValue(max(0, value))
+        finally:
+            self._updating = False
+        self._write_settings()
+        self._update_frame_label()
+        self.frame_group.setVisible(self._frames > 1)
+
+    def set_frame_count(self, frames: int):
+        self.update_frame_count(frames, reset_frame=True)
+        self._on_changed()
+
+    def set_frame(self, value: int):
+        """立即设置当前帧（快捷键与 Cine 使用）。"""
+        value = max(self.frame_slider.minimum(), min(self.frame_slider.maximum(), value))
+        if value == self.frame_slider.value():
+            return
+        self.frame_slider.setValue(value)
+        self._write_settings()
+        self.settings_changed.emit()
+
+    def step_frame(self, delta: int) -> bool:
+        if self.frame_slider.maximum() <= 0:
+            return False
+        previous = self.frame_slider.value()
+        self.set_frame(previous + delta)
+        return self.frame_slider.value() != previous
 
     def set_band(self, value: int):
         """立即设置并兑现波段变化（Cine 轮播使用，绕过拖动防抖）。"""
@@ -468,6 +531,13 @@ class ParameterPanel(QScrollArea):
             self._write_settings()
             self.settings_changed.emit()
 
+    def _on_frame_changed(self):
+        if self._updating:
+            return
+        self._update_frame_label()
+        self._write_settings()
+        self.settings_changed.emit()
+
     def _apply_percentile_preset(self, low: float, high: float):
         self._updating = True
         try:
@@ -523,6 +593,10 @@ class ParameterPanel(QScrollArea):
     def cine_loop(self) -> bool:
         return self.chk_loop.isChecked()
 
+    @property
+    def cine_dimension(self) -> str:
+        return self.combo_cine_dimension.currentText()
+
     def _on_changed(self, *args):
         if self._updating:
             return
@@ -543,3 +617,6 @@ class ParameterPanel(QScrollArea):
 
     def _update_band_label(self):
         self.band_label.setText(f"Band {self.band_slider.value()} / {self._channels - 1}")
+
+    def _update_frame_label(self):
+        self.frame_label.setText(f"Frame {self.frame_slider.value()} / {self._frames - 1}")

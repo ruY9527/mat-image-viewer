@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { Activity, Columns2, Copy, Database, Download, FolderOpen, Images, Maximize2, Package, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { availableSamples } from '../utils/fileSelection';
+import { readerRegistry } from '../core/readers/registry';
+
+const FILE_ACCEPT = readerRegistry.fileDialogAccept();
+const FORMAT_HINT = 'MAT / NPY / NPZ / HDF5 / TIFF / ENVI';
 
 interface ToolbarProps {
   openRequest: number;
@@ -37,16 +41,16 @@ export function Toolbar(props: ToolbarProps) {
         <span><strong>MAT Image Viewer</strong><small>Browser Workbench · v{__APP_VERSION__}</small></span>
       </div>
       <div className="toolbar-group" aria-label="文件操作">
-        <button className="button button-primary" onClick={() => fileInput.current?.click()} title="打开 .mat 文件 (Ctrl+O)">
+        <button className="button button-primary" onClick={() => fileInput.current?.click()} title={`打开 ${FORMAT_HINT} 文件 (Ctrl+O)`}>
           <FolderOpen size={16} /><span>打开文件</span>
         </button>
-        <button className="button button-secondary" onClick={() => folderInput.current?.click()} title="选择包含 .mat 的文件夹 (Ctrl+Shift+O)">
+        <button className="button button-secondary" onClick={() => folderInput.current?.click()} title={`选择包含 ${FORMAT_HINT} 的文件夹 (Ctrl+Shift+O)`}>
           <Database size={16} /><span>文件夹</span>
         </button>
-        <input ref={fileInput} className="visually-hidden" type="file" accept=".mat" multiple aria-label="选择 MAT 文件"
+        <input ref={fileInput} className="visually-hidden" type="file" accept={FILE_ACCEPT} multiple aria-label="选择 MAT 文件"
           onChange={(event) => { props.onFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         <input ref={(node) => { folderInput.current = node; node?.setAttribute('webkitdirectory', ''); }} className="visually-hidden"
-          type="file" accept=".mat" multiple aria-label="选择 MAT 文件夹"
+          type="file" accept={FILE_ACCEPT} multiple aria-label="选择 MAT 文件夹"
           onChange={(event) => { props.onFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
         <label className="sample-select">
           <span className="visually-hidden">加载内置示例</span>

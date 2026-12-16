@@ -1,9 +1,15 @@
 import { zipSync } from 'fflate';
+import { toUint8 } from './arrayData';
+import { getColormapLut, type ColormapName } from './colormaps';
+import { renderComparisonRgba, viewRange } from './comparisonRenderer';
 import { squeezeShape } from './dimensionDetector';
+import { drawGifLabel, encodeGifAsync, type GifFrame } from './gifEncoder';
 import { processImage, renderToRgba, type RenderResult } from './imageProcessor';
+import { composeInsetsRgba, type InsetBox, type RgbaImage } from './insetComposer';
 import { ensureVariableLoaded } from './matReader';
+import type { CompareOptions } from '../types/image';
 import type { MatFile, MatVariable } from '../types/mat';
-import type { ViewerSettings } from '../types/settings';
+import type { ResizeInterpolation, ViewerSettings } from '../types/settings';
 import type { CachedMatFile } from '../workers/parserClient';
 
 export type ImageExportFormat = 'png' | 'jpeg' | 'webp';

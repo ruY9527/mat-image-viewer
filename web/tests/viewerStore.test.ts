@@ -133,6 +133,36 @@ describe('viewerStore', () => {
     expect(state.error).toContain('没有可显示');
   });
 
+  it('接受 squeeze 后 4D 并 clamp 帧索引，保持 2D/3D 默认帧为 0', async () => {
+    expect(DEFAULT_SETTINGS.frame_index).toBe(0);
+    const data = Float64Array.from({ length: 24 }, (_, index) => index);
+    const source = variable('sequence', data, [2, 2, 2, 3]);
+    useViewerStore.setState({ settings: { ...DEFAULT_SETTINGS, dimension_mode: 'HWC' } });
+    mocks.parse.mockResolvedValue(file('sequence', [source]));
+    await useViewerStore.getState().loadFiles([input('sequence')]);
+
+    expect(useViewerStore.getState().result?.layout).toBe('NHWC');
+    expect(useViewerStore.getState().result?.frames).toBe(2);
+    expect(useViewerStore.getState().settings.frame_index).toBe(0);
+    useViewerStore.getState().updateSettings({ frame_index: 99 });
+    expect(useViewerStore.getState().settings.frame_index).toBe(1);
+    expect(useViewerStore.getState().result?.view.frameIndex).toBe(1);
+    expect(useViewerStore.getState().result?.view.sample(0, 0, 0)).toBe(12);
+    useViewerStore.getState().updateSettings({ frame_index: -4 });
+    expect(useViewerStore.getState().settings.frame_index).toBe(0);
+    useViewerStore.getState().updateSettings({ frame_index: Number.NaN });
+    expect(useViewerStore.getState().settings.frame_index).toBe(0);
+
+    useViewerStore.getState().clearCache();
+    const squeezed = variable('single', new Float64Array(12), [1, 2, 2, 3]);
+    mocks.parse.mockResolvedValue(file('single', [squeezed]));
+    await useViewerStore.getState().loadFiles([input('single')]);
+    expect(useViewerStore.getState().result?.layout).toBe('HWC');
+    expect(useViewerStore.getState().result?.frames).toBe(1);
+    useViewerStore.getState().updateSettings({ frame_index: 1 });
+    expect(useViewerStore.getState().settings.frame_index).toBe(0);
+  });
+
   it('维度切换会 clamp 单波段与 RGB 上限', async () => {
     const source = variable('cube', new Float64Array(12), [2, 2, 3]);
     useViewerStore.setState({ settings: { ...DEFAULT_SETTINGS, dimension_mode: 'HWC' } });

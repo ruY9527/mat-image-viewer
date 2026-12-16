@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { computeCubeMetrics, type CompareMetrics, type Cube } from '../core/compareMetrics';
-import { channelCount, HwcView, squeezeShape } from '../core/dimensionDetector';
+import { HwcView, logicalShape, squeezeShape } from '../core/dimensionDetector';
 import { ImageProcessor, type RenderResult } from '../core/imageProcessor';
+import { normalizeInsetBox, type InsetBox } from '../core/insetComposer';
 import { ensureVariableLoaded } from '../core/matReader';
 import { mapDisplayToSource } from '../core/resizer';
 import { defaultRgbBands } from '../core/rgbComposer';
@@ -75,6 +76,10 @@ export interface PixelInspection {
   complexText?: string;
 }
 
+export type ViewerTool = 'pan' | 'inset';
+export type InsetDraft = Pick<InsetBox, 'x0' | 'y0' | 'x1' | 'y1'>
+  & Partial<Omit<InsetBox, 'id' | 'x0' | 'y0' | 'x1' | 'y1'>>;
+
 export interface ViewerState {
   files: CachedMatFile[];
   currentFileId: string | null;
@@ -107,6 +112,15 @@ export interface ViewerState {
   /** 画布 Shift+拖拽框选 ROI：显示坐标 → 原始像元坐标后发出请求。 */
   requestRoi: (x0: number, y0: number, x1: number, y1: number) => void;
   spectrumOpen: boolean;
+  activeTool: ViewerTool;
+  insets: InsetBox[];
+  insetsEnabled: boolean;
+  setActiveTool: (tool: ViewerTool) => void;
+  setInsetsEnabled: (enabled: boolean) => void;
+  addInset: (draft: InsetDraft) => InsetBox | null;
+  updateInset: (id: string, patch: Partial<Omit<InsetBox, 'id'>>) => void;
+  removeInset: (id: string) => void;
+  clearInsets: () => void;
   clearInspection: () => void;
   clearError: () => void;
   clearCache: () => void;
@@ -151,7 +165,7 @@ function persistSettings(settings: ViewerSettings): void {
 
 function isImageLike(variable: MatVariable): boolean {
   const shape = squeezeShape(variable.shape);
-  return (shape.length === 2 || shape.length === 3)
+  return (shape.length === 2 || shape.length === 3 || shape.length === 4)
     && shape.every((size) => Number.isFinite(size) && size > 0);
 }
 
@@ -162,11 +176,15 @@ function clampBand(value: number, channels: number): number {
 
 function clampSettings(settings: ViewerSettings, variable?: MatVariable): ViewerSettings {
   let channels = 1;
+  let frames = 1;
   if (variable) {
     try {
-      channels = Math.max(1, channelCount(variable.shape, settings.dimension_mode));
+      const logical = logicalShape(variable.shape, settings.dimension_mode);
+      channels = Math.max(1, logical.channels);
+      frames = Math.max(1, logical.frames);
     } catch {
       channels = 1;
+      frames = 1;
     }
   }
   let red = clampBand(settings.red_band, channels);
@@ -191,6 +209,7 @@ function clampSettings(settings: ViewerSettings, variable?: MatVariable): Viewer
     percentileLow: Math.max(0, Math.min(99.9, Number(settings.percentileLow) || 2)),
     percentileHigh: Math.max(0.1, Math.min(100, Number(settings.percentileHigh) || 98)),
     band_index: clampBand(settings.band_index, channels),
+    frame_index: clampBand(settings.frame_index, frames),
     red_band: red,
     green_band: green,
     blue_band: blue,
@@ -217,6 +236,7 @@ let requestSequence = 0;
 let recencySequence = 0;
 let spectrumToken = 0;
 let roiToken = 0;
+let insetSequence = 0;
 const recency = new Map<string, number>();
 let processor = new ImageProcessor();
 let compareProcessor = new ImageProcessor();
@@ -290,7 +310,10 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
       }
       cacheBytes = files.reduce((total, file) => total + matFileBytes(file), 0);
     }
-    set({ files, currentFileId, currentVariableName, result, pixel, cacheBytes });
+    set({
+      files, currentFileId, currentVariableName, result, pixel, cacheBytes,
+      ...(result === null ? { insets: [], activeTool: 'pan' as ViewerTool } : {}),
+    });
   };
 
   const prepareRender = async (variable: MatVariable, token: number) => {
@@ -312,6 +335,7 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
       state.currentFileId, state.currentVariableName,
       state.compare.secondaryFileId, state.compare.secondaryVariableName,
       state.settings.dimension_mode, state.settings.complex_mode,
+      primary?.view.frameIndex, secondary?.view.frameIndex,
       primary?.view.width, primary?.view.height, primary?.view.channels,
       secondary?.view.width, secondary?.view.height, secondary?.view.channels,
       state.compare.dataRange, state.compare.ergasRatio,
@@ -353,6 +377,9 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
     spectrumRequest: null,
     roiRequest: null,
     roiRects: [],
+    activeTool: 'pan',
+    insets: [],
+    insetsEnabled: true,
     compare: DEFAULT_COMPARE,
 
     loadFiles: async (inputs, options) => {
@@ -371,7 +398,7 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
             return;
           }
           const variable = file.variables.find(isImageLike);
-          if (!variable) throw new Error('没有可显示的 2D / 3D 图像变量');
+          if (!variable) throw new Error('没有可显示的 2D / 3D / 4D 图像变量');
           const prepared = await prepareRender(variable, token);
           if (!prepared) {
             release(file.id);
@@ -384,6 +411,10 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
             settings: prepared.settings,
             result: prepared.result,
             pixel: null,
+            roiRequest: null,
+            roiRects: [],
+            insets: [],
+            activeTool: 'pan',
           }));
           persistSettings(prepared.settings);
           touch(file.id);
@@ -423,7 +454,7 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
         item.name === get().currentVariableName && file.id === get().currentFileId,
       ) ?? file.variables.find(isImageLike);
       if (!variable) {
-        fail(token, `文件 ${file.name} 没有可显示的 2D / 3D 图像变量`);
+        fail(token, `文件 ${file.name} 没有可显示的 2D / 3D / 4D 图像变量`);
         return;
       }
       set({ loading: true, loadingName: file.name, error: null });
@@ -444,6 +475,8 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
           pixel: null,
           roiRequest: null,
           roiRects: [],
+          insets: [],
+          activeTool: 'pan',
         });
         persistSettings(prepared.settings);
         touch(id);
@@ -480,6 +513,8 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
           pixel: null,
           roiRequest: null,
           roiRects: [],
+          insets: [],
+          activeTool: 'pan',
         });
         persistSettings(prepared.settings);
         touch(file.id);
@@ -496,14 +531,28 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
       const variable = file?.variables.find((item) => item.name === state.currentVariableName);
       const settings = clampSettings({ ...state.settings, ...patch }, variable);
       let result = state.result;
+      let compare = state.compare;
       try {
         if (variable?.data) result = processor.render(variable, settings);
-        set({ settings, result, error: null, pixel: null });
+        if (patch.frame_index !== undefined && compare.secondaryResult) {
+          const secondaryVariable = state.files
+            .find((item) => item.id === compare.secondaryFileId)?.variables
+            .find((item) => item.name === compare.secondaryVariableName);
+          if (secondaryVariable?.data) {
+            compare = {
+              ...compare,
+              secondaryResult: compareProcessor.render(
+                secondaryVariable, clampSettings(settings, secondaryVariable),
+              ),
+            };
+          }
+        }
+        const next = { ...state, settings, result, compare };
+        set({ settings, result, compare: recomputeCompare(next), error: null, pixel: null });
       } catch (error) {
         set({ settings, error: `渲染设置无效：${errorMessage(error)}`, pixel: null });
       }
       persistSettings(settings);
-      syncCompare();
     },
 
     inspectPixel: (x, y) => {
@@ -548,6 +597,7 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
 
     requestSpectrum: (x, y) => {
       const state = get();
+      if (state.activeTool === 'inset') return;
       state.inspectPixel(x, y);
       if (!get().pixel) return;
       // 右键取谱：定位到该像元并立刻请求光谱面板追加采样点（面板未开时自动打开）。
@@ -565,7 +615,54 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
       )),
     }),
 
+    setActiveTool: (tool) => set((state) => ({
+      activeTool: tool,
+      insetsEnabled: tool === 'inset' ? true : state.insetsEnabled,
+      spectrumOpen: tool === 'inset' ? false : state.spectrumOpen,
+    })),
+    setInsetsEnabled: (enabled) => set({ insetsEnabled: enabled }),
+
+    addInset: (draft) => {
+      const state = get();
+      const result = state.result;
+      if (!result) return null;
+      if (state.insets.length >= 2) {
+        set({ notice: '最多支持 2 个放大框，请先删除一个。' });
+        return null;
+      }
+      const index = state.insets.length;
+      const box = normalizeInsetBox({
+        id: `inset-${(insetSequence += 1)}`,
+        ...draft,
+        corner: draft.corner ?? (index === 0 ? 'br' : 'bl'),
+        scaleRatio: draft.scaleRatio ?? 0.32,
+        borderColor: draft.borderColor ?? (index === 0 ? '#ef4444' : '#22c55e'),
+        borderWidth: draft.borderWidth ?? 2,
+        interpolation: draft.interpolation ?? 'nearest',
+      }, result.sourceWidth, result.sourceHeight);
+      set({ insets: [...state.insets, box], insetsEnabled: true, notice: null });
+      return box;
+    },
+
+    updateInset: (id, patch) => {
+      const state = get();
+      const result = state.result;
+      if (!result) return;
+      set({
+        insets: state.insets.map((box) => box.id === id
+          ? normalizeInsetBox({ ...box, ...patch, id }, result.sourceWidth, result.sourceHeight)
+          : box),
+      });
+    },
+
+    removeInset: (id) => set((state) => ({
+      insets: state.insets.filter((box) => box.id !== id),
+      activeTool: state.insets.length <= 1 && state.activeTool === 'inset' ? 'pan' : state.activeTool,
+    })),
+    clearInsets: () => set({ insets: [], activeTool: 'pan' }),
+
     requestRoi: (x0, y0, x1, y1) => {
+      if (get().activeTool === 'inset') return;
       const result = get().result;
       if (!result || !Number.isFinite(x0) || !Number.isFinite(y0)
         || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
@@ -700,6 +797,9 @@ export const useViewerStore = create<ViewerState>()((set, get) => {
         spectrumRequest: null,
         roiRequest: null,
         roiRects: [],
+        activeTool: 'pan',
+        insets: [],
+        insetsEnabled: true,
       });
     },
 

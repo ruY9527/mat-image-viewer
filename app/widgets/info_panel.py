@@ -25,6 +25,7 @@ class InfoPanel(QWidget):
             ("dimension", "Dimension"),
             ("dtype", "dtype"),
             ("band", "Band"),
+            ("frame", "Frame"),
             ("min", "Min"),
             ("max", "Max"),
             ("mean", "Mean"),

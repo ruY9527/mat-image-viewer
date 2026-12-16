@@ -93,7 +93,7 @@ class MainWindow(QMainWindow):
         if startup_paths:
             self._open_paths(startup_paths)
         else:
-            self.statusBar().showMessage("请打开 .mat 文件或文件夹")
+            self.statusBar().showMessage("请打开数据文件或文件夹")
 
     # ==========================================================
     # 拖拽打开
@@ -118,13 +118,13 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
         if invalid:
             self.statusBar().showMessage(
-                f"已忽略 {len(invalid)} 个不支持的路径（仅接受 .mat 文件或文件夹）"
+                f"已忽略 {len(invalid)} 个不支持的路径（仅接受受支持的数据文件或文件夹）"
             )
 
     @staticmethod
     def _is_openable_path(path: Path) -> bool:
         return path.is_dir() or (
-            path.is_file() and path.suffix.lower() == ".mat"
+            path.is_file() and path.suffix.lower() in config.SUPPORTED_EXTENSIONS
         )
 
     def _open_paths(self, paths: list):
@@ -136,7 +136,7 @@ class MainWindow(QMainWindow):
             path = Path(raw).expanduser()
             if path.is_dir():
                 files.extend(self.file_controller.list_mat_files(path))
-            elif path.is_file() and path.suffix.lower() == ".mat":
+            elif path.is_file() and path.suffix.lower() in config.SUPPORTED_EXTENSIONS:
                 files.append(path)
             else:
                 invalid += 1
@@ -151,7 +151,7 @@ class MainWindow(QMainWindow):
         if not unique_files:
             if invalid:
                 self.statusBar().showMessage(
-                    f"未找到可打开的 .mat 文件（忽略 {invalid} 个无效路径）"
+                    f"未找到可打开的数据文件（忽略 {invalid} 个无效路径）"
                 )
             return
         self.file_browser.set_files(unique_files)
@@ -204,6 +204,8 @@ class MainWindow(QMainWindow):
         self._add_shortcut("上一波段", "[", lambda: self._step_band(-1))
         self._add_shortcut("下一波段", "Right", lambda: self._step_band(1))
         self._add_shortcut("下一波段", "]", lambda: self._step_band(1))
+        self._add_shortcut("上一帧", "Shift+Left", lambda: self._step_frame(-1))
+        self._add_shortcut("下一帧", "Shift+Right", lambda: self._step_frame(1))
         self._add_shortcut("上一个文件", "PgUp", lambda: self._step_file(-1))
         self._add_shortcut("下一个文件", "PgDown", lambda: self._step_file(1))
         self._add_shortcut("1:1 缩放", "1", self.image_viewer_1to1)
@@ -381,7 +383,7 @@ class MainWindow(QMainWindow):
     def open_folder(self):
         files = self.file_controller.ask_open_folder(self)
         if not files:
-            self.statusBar().showMessage("所选文件夹中没有 .mat 文件")
+            self.statusBar().showMessage("所选文件夹中没有受支持的数据文件")
             return
         self.file_browser.set_files(files)
 
@@ -490,6 +492,9 @@ class MainWindow(QMainWindow):
         # 复数投影控件仅对复数变量可见（读取 data 与后续 channel_count 共用缓存）
         self.parameter_panel.set_complex_enabled(np.iscomplexobj(variable.data))
         channels = self.image_controller.channel_count()
+        self.parameter_panel.update_frame_count(
+            self.image_controller.frame_count(), reset_frame=True
+        )
         # set_channel_count 会触发 settings_changed → refresh_render
         self.parameter_panel.set_channel_count(channels)
         # 自动波长轴：同文件中名称/长度匹配的 1D 变量；多候选时可在光谱窗口下拉切换。
@@ -507,6 +512,7 @@ class MainWindow(QMainWindow):
             return
         channels = self.image_controller.channel_count()
         self.parameter_panel.update_channel_count(channels, reset_band=False)
+        self.parameter_panel.update_frame_count(self.image_controller.frame_count())
         try:
             result = self.image_controller.render()
         except DimensionError as exc:
@@ -545,6 +551,10 @@ class MainWindow(QMainWindow):
             {
                 "dimension": result.layout,
                 "band": band_text,
+                "frame": (
+                    f"{result.frame} / {result.frames - 1}"
+                    if result.frames > 1 else "-"
+                ),
                 "min": f"{result.stats['min']:.6g}",
                 "max": f"{result.stats['max']:.6g}",
                 "mean": f"{result.stats['mean']:.6g}",
@@ -554,10 +564,14 @@ class MainWindow(QMainWindow):
 
         variable = self.image_controller.variable
         shape_text = "×".join(str(s) for s in variable.shape)
+        frame_text = (
+            f" | Frame {result.frame + 1}/{result.frames}"
+            if result.frames > 1 else ""
+        )
         self.statusBar().showMessage(
             f"Shape: {shape_text} | {variable.dtype} | "
             f"Min {result.stats['min']:.4g} | Max {result.stats['max']:.4g} | "
-            f"Band {band_text}"
+            f"Band {band_text}{frame_text}"
         )
         self.compare_controller.invalidate()
         self._refresh_compare()
@@ -708,6 +722,15 @@ class MainWindow(QMainWindow):
                 f"{max(0, self.image_controller.channel_count() - 1)}"
             )
 
+    def _step_frame(self, delta: int):
+        if self._typing_in_widget():
+            return
+        if self.parameter_panel.step_frame(delta):
+            self.statusBar().showMessage(
+                f"帧 {self.settings.frame_index + 1} / "
+                f"{self.image_controller.frame_count()}"
+            )
+
     def _step_file(self, delta: int):
         if self._typing_in_widget():
             return
@@ -738,9 +761,13 @@ class MainWindow(QMainWindow):
             self._stop_cine()
             return
         result = self.image_controller.result
-        if result is None or result.is_rgb or result.channels < 2:
+        dimension = self.parameter_panel.cine_dimension
+        supported = result is not None and not result.is_rgb and (
+            result.frames > 1 if dimension == "Frame" else result.channels > 1
+        )
+        if not supported:
             self.parameter_panel.stop_cine()
-            self.statusBar().showMessage("当前变量不支持 Cine 波段轮播")
+            self.statusBar().showMessage(f"当前变量不支持 Cine {dimension} 轮播")
             return
         if self._cine_timer is None:
             from PySide6.QtCore import QTimer
@@ -748,7 +775,9 @@ class MainWindow(QMainWindow):
             self._cine_timer = QTimer(self)
             self._cine_timer.timeout.connect(self._cine_step)
         self._cine_timer.start(max(10, int(1000 / self.parameter_panel.cine_fps)))
-        self.statusBar().showMessage(f"Cine 轮播中 ({self.parameter_panel.cine_fps} FPS)")
+        self.statusBar().showMessage(
+            f"Cine {dimension} 轮播中 ({self.parameter_panel.cine_fps} FPS)"
+        )
 
     def _on_cine_fps_changed(self, _fps: int):
         if self._cine_timer is not None and self._cine_timer.isActive():
@@ -756,16 +785,26 @@ class MainWindow(QMainWindow):
 
     def _cine_step(self):
         result = self.image_controller.result
-        if result is None or result.is_rgb or result.channels < 2:
+        dimension = self.parameter_panel.cine_dimension
+        if result is None or result.is_rgb:
             self._stop_cine()
             return
-        next_band = self.settings.band_index + 1
-        if next_band >= result.channels:
+        is_frame = dimension == "Frame"
+        total = result.frames if is_frame else result.channels
+        if total < 2:
+            self._stop_cine()
+            return
+        current = self.settings.frame_index if is_frame else self.settings.band_index
+        next_index = current + 1
+        if next_index >= total:
             if not self.parameter_panel.cine_loop:
                 self._stop_cine()
                 return
-            next_band = 0
-        self.parameter_panel.set_band(next_band)
+            next_index = 0
+        if is_frame:
+            self.parameter_panel.set_frame(next_index)
+        else:
+            self.parameter_panel.set_band(next_index)
 
     def _stop_cine(self):
         timer = self._cine_timer

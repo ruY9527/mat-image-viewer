@@ -30,6 +30,7 @@ describe('DimensionDetector 零拷贝视图', () => {
   it('AUTO squeeze 与非法维度行为明确', () => {
     expect(logicalShape([64, 1, 48, 1]).layout).toBe('2D');
     expect(() => logicalShape([16])).toThrow(DimensionError);
-    expect(() => logicalShape([2, 3, 4, 5])).toThrow(DimensionError);
+    expect(logicalShape([2, 3, 4, 5]).layout).toBe('NCHW');
+    expect(() => logicalShape([2, 3, 4, 5, 6])).toThrow(DimensionError);
   });
 });

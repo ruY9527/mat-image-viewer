@@ -9,6 +9,7 @@
 
 DEFAULT_PATH = r"D:\Dataset"
 MAT_EXTENSION = ".mat"
+SUPPORTED_EXTENSIONS = (".mat", ".npy", ".npz", ".h5", ".hdf5", ".tif", ".tiff", ".hdr")
 RECURSIVE_SEARCH = False
 
 # 文件 LRU：同时限制文件数与实际已加载数据字节数
@@ -50,6 +51,18 @@ DIMENSION_MODES = ("AUTO", "HWC", "CHW")
 # ============================================================
 
 BAND_INDEX = 15
+FRAME_INDEX = 0
+
+# 论文局部放大框与 GIF 导出
+INSET_ENABLED = False
+INSET_SCALE_RATIO = 0.32
+INSET_MAX_COUNT = 2
+GIF_DEFAULT_FPS = 8
+GIF_MIN_FPS = 2
+GIF_MAX_FPS = 20
+GIF_MAX_SIDE = 512
+GIF_MAX_FRAMES = 100
+BATCH_NAME_TEMPLATE = "{file}_{var}_b{band}_f{frame}"
 AUTO_BAND = True
 BAND_RENDER_DEBOUNCE_MS = 20
 

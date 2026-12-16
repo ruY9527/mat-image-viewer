@@ -28,6 +28,7 @@ class ImageViewer(QGraphicsView):
     pixel_hovered = Signal(int, int)    # (x, y)，越界为 (-1, -1)
     pixel_clicked = Signal(int, int)    # 右键点击的像素坐标
     roi_selected = Signal(int, int, int, int)  # 框选 ROI（显示坐标）
+    inset_selected = Signal(int, int, int, int)  # 局部放大框（显示坐标）
     fit_requested = Signal()
 
     def __init__(self, parent=None):
@@ -41,6 +42,7 @@ class ImageViewer(QGraphicsView):
         self._image_size = (0, 0)  # (width, height)
         self._marker_items = []
         self._roi_mode = False
+        self._inset_mode = False
         self._roi_start = None
         self._roi_preview = None
         self._roi_items = []
@@ -99,8 +101,16 @@ class ImageViewer(QGraphicsView):
 
     def set_roi_mode(self, enabled: bool):
         self._roi_mode = bool(enabled)
+        self._update_drag_mode()
+
+    def set_inset_mode(self, enabled: bool):
+        self._inset_mode = bool(enabled)
+        self._update_drag_mode()
+
+    def _update_drag_mode(self):
+        selecting = self._roi_mode or self._inset_mode
         self.setDragMode(
-            QGraphicsView.DragMode.NoDrag if enabled
+            QGraphicsView.DragMode.NoDrag if selecting
             else QGraphicsView.DragMode.ScrollHandDrag
         )
 
@@ -189,12 +199,13 @@ class ImageViewer(QGraphicsView):
             if x >= 0:
                 self.pixel_clicked.emit(x, y)
                 return
-        if self._roi_mode and event.button() == Qt.MouseButton.LeftButton:
+        if (self._roi_mode or self._inset_mode) and event.button() == Qt.MouseButton.LeftButton:
             x, y = self._to_pixel(event.position())
             if x >= 0:
                 self._roi_start = (x, y)
                 self._roi_preview = QGraphicsRectItem(x, y, 1, 1)
-                self._roi_preview.setPen(QPen(QColor("#f43f5e")))
+                color = "#22c55e" if self._inset_mode else "#f43f5e"
+                self._roi_preview.setPen(QPen(QColor(color)))
                 self._scene.addItem(self._roi_preview)
                 return
         super().mousePressEvent(event)
@@ -204,7 +215,10 @@ class ImageViewer(QGraphicsView):
             x, y = self._to_pixel(event.position())
             if x >= 0:
                 x0, y0 = self._roi_start
-                self.roi_selected.emit(x0, y0, x, y)
+                if self._inset_mode:
+                    self.inset_selected.emit(x0, y0, x, y)
+                else:
+                    self.roi_selected.emit(x0, y0, x, y)
             if self._roi_preview is not None:
                 self._scene.removeItem(self._roi_preview)
                 self._roi_preview = None

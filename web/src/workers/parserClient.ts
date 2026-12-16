@@ -9,6 +9,8 @@ export interface CachedMatFile extends MatFile {
 export interface MatInput {
   name: string;
   data: ArrayBuffer;
+  /** ENVI .hdr files carry their paired raw data through the same Worker request. */
+  companion?: { name: string; data: ArrayBuffer };
   path?: string;
 }
 
@@ -50,10 +52,10 @@ export class ParserClient {
       type: 'parse',
       fileId,
       input,
-    }, [input.data]);
+    }, input.companion ? [input.data, input.companion.data] : [input.data]);
     if (response.type !== 'parse') throw new Error('MAT Worker 返回了错误的解析响应');
     const file = response.file;
-    if (file.format === 'v7.3') {
+    if (file.format === 'v7.3' || file.format === 'h5') {
       for (const variable of file.variables) this.installLoader(file.id, variable);
     }
     return file;

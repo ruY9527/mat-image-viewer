@@ -34,7 +34,7 @@ export function FileDropzone({ children, onFiles, onError }: FileDropzoneProps) 
       }}
     >
       {children}
-      {active && <div className="drop-overlay"><FileUp size={30} /><strong>释放以在本地打开 MAT 文件</strong><span>支持多文件与文件夹</span></div>}
+      {active && <div className="drop-overlay"><FileUp size={30} /><strong>释放以在本地打开科研数据</strong><span>MAT / NPY / NPZ / HDF5 / TIFF / ENVI · 支持多文件与文件夹</span></div>}
     </div>
   );
 }

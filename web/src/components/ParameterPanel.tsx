@@ -144,6 +144,7 @@ export function ParameterPanel() {
   }
 
   const rgbAvailable = channels >= 3;
+  const frames = result?.view.frames ?? 1;
   const rgbActive = settings.display_mode === 'RGB';
   const bandDisabled = loading || !currentVariable || rgbActive;
   const rgbFieldDisabled = loading || !rgbActive || !rgbAvailable;
@@ -210,6 +211,39 @@ export function ParameterPanel() {
           {!rgbAvailable && <small>当前变量不足三通道，RGB 已禁用。</small>}
         </div>
       </div>
+
+      {frames > 1 && (
+        <div className="panel-section">
+          <h3 className="panel-title">Frame / Batch</h3>
+          <NumberInput
+            id={`${id}-frame`}
+            label="Frame / Batch 索引"
+            value={settings.frame_index}
+            min={0}
+            max={Math.max(0, frames - 1)}
+            disabled={loading || !currentVariable}
+            onValueChange={(frame_index) => updateSettings({ frame_index })}
+          />
+          <div className="field">
+            <div className="field-row">
+              <label htmlFor={`${id}-frame-range`}>Frame / Batch 滑块</label>
+              <output htmlFor={`${id}-frame-range`}>{settings.frame_index}</output>
+            </div>
+            <input
+              className="range"
+              id={`${id}-frame-range`}
+              type="range"
+              min={0}
+              max={Math.max(0, frames - 1)}
+              step={1}
+              value={Math.max(0, Math.min(frames - 1, settings.frame_index))}
+              disabled={loading || !currentVariable}
+              onChange={(event) => updateSettings({ frame_index: Number(event.target.value) })}
+            />
+            <small>索引范围：0–{Math.max(0, frames - 1)}；Shift+← / → 逐帧切换</small>
+          </div>
+        </div>
+      )}
 
       <div className="panel-section">
         <h3 className="panel-title">波段</h3>

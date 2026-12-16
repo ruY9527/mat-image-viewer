@@ -69,6 +69,11 @@ class ImageController:
         except DimensionError:
             return 1
 
+    def frame_count(self) -> int:
+        if self._variable is None:
+            return 1
+        return self._processor.frame_count(self._variable.data)
+
     def render(self) -> RenderResult:
         """按当前 ViewerSettings 渲染当前变量"""
         if self._variable is None:

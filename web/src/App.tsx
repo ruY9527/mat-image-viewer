@@ -16,7 +16,7 @@ import { VariablePanel } from './components/VariablePanel';
 import { useViewerStore } from './store/viewerStore';
 import { copyImageToClipboard, exportFilesToZip } from './core/exporters';
 import { downloadBlob } from './utils/download';
-import { loadSample, selectLocalFiles } from './utils/fileSelection';
+import { filterSupportedFiles, loadSample, selectLocalFiles } from './utils/fileSelection';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -63,21 +63,21 @@ export default function App() {
 
   const handleFiles = useCallback(async (selected: File[]) => {
     try {
-      const matFiles = selected.filter((file) => file.name.toLowerCase().endsWith('.mat'));
-      if (matFiles.length === 0) {
-        reportError('所选内容中没有 .mat 文件，请选择 MATLAB v5 或 v7.3 文件。');
+      const dataFiles = filterSupportedFiles(selected);
+      if (dataFiles.length === 0) {
+        reportError('所选内容中没有支持的文件：MAT、NPY、NPZ、HDF5、TIFF 或 ENVI（.hdr 与同名数据文件）。');
         return;
       }
-      const totalBytes = matFiles.reduce((total, file) => total + file.size, 0);
+      const totalBytes = dataFiles.reduce((total, file) => total + file.size, 0);
       const cacheLimit = useViewerStore.getState().cacheLimitBytes;
       const notices: string[] = [];
-      if (matFiles.some((file) => file.size > 300 * 1024 * 1024)) {
+      if (dataFiles.some((file) => file.size > 300 * 1024 * 1024)) {
         notices.push('包含超过 300MB 的文件：仍可尝试本地解析，大型数据集建议使用桌面版。');
       }
       if (totalBytes > cacheLimit) {
         notices.push(`本批文件合计 ${formatBytes(totalBytes)}，将逐份解析并按 LRU 淘汰；导出时保留可重新加载的文件。`);
       }
-      await loadFiles(selectLocalFiles(matFiles), notices.length > 0 ? { notice: notices.join(' ') } : undefined);
+      await loadFiles(selectLocalFiles(dataFiles), notices.length > 0 ? { notice: notices.join(' ') } : undefined);
     } catch (error) {
       reportError(`本地文件读取失败：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -161,8 +161,15 @@ export default function App() {
       else if ((key === 'arrowleft' || key === 'arrowright') && result) {
         event.preventDefault();
         const delta = key === 'arrowleft' ? -1 : 1;
-        const band = Math.max(0, Math.min(result.view.channels - 1, settings.band_index + delta));
-        updateSettings({ band_index: band });
+        if (event.shiftKey) {
+          const frame = Math.max(0, Math.min(
+            result.view.frames - 1, settings.frame_index + delta,
+          ));
+          if (result.view.frames > 1) updateSettings({ frame_index: frame });
+        } else {
+          const band = Math.max(0, Math.min(result.view.channels - 1, settings.band_index + delta));
+          updateSettings({ band_index: band });
+        }
       } else if ((key === 'pageup' || key === 'pagedown') && files.length > 1) {
         event.preventDefault();
         const index = files.findIndex((file) => file.id === currentFileId);
@@ -173,7 +180,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [clearInspection, currentFileId, files, handleCopy, result, selectFile, settings.band_index, toggleCompare, updateSettings]);
+  }, [clearInspection, currentFileId, files, handleCopy, result, selectFile, settings.band_index, settings.frame_index, toggleCompare, updateSettings]);
 
   return (
     <FileDropzone onFiles={handleFiles} onError={reportError}>

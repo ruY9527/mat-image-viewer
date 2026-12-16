@@ -188,9 +188,9 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
       <main className="image-stage empty-stage">
         <div className="empty-card">
           <span className="empty-icon"><FolderOpen size={30} /></span>
-          <h2>在浏览器中打开科研 MAT 图像</h2>
-          <p>支持 MATLAB v5 / v7.3 · 数据不会离开此设备</p>
-          <button className="button button-primary" onClick={onOpen}><FolderOpen size={16} />选择 .mat 文件</button>
+          <h2>在浏览器中打开科研图像</h2>
+          <p>MAT v5/v7.3 · NPY/NPZ · HDF5 · TIFF · ENVI · 数据不会离开此设备</p>
+          <button className="button button-primary" onClick={onOpen}><FolderOpen size={16} />选择数据文件</button>
           {loading && <span role="status">正在本地解析…</span>}
         </div>
       </main>
