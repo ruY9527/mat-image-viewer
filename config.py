@@ -130,8 +130,19 @@ GAMMA_STEP = 0.05
 # ============================================================
 
 COLORMAP = "gray"
+COLORMAP_INVERT = False
 
-COLORMAPS = ("gray", "viridis", "plasma", "inferno", "magma", "jet")
+COLORMAPS = (
+    "gray",
+    "viridis",
+    "plasma",
+    "inferno",
+    "magma",
+    "jet",
+    "coolwarm",
+    "RdBu",
+    "seismic",
+)
 
 
 # ============================================================
@@ -196,7 +207,7 @@ WINDOW_HEIGHT = 900
 
 APP_NAME = "MAT Image Viewer"
 # 应用版本号：与 web/package.json、git tag、Release 标题保持一致
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 
 # ============================================================

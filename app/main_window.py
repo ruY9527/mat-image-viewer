@@ -40,6 +40,8 @@ import config
 from app.controllers.compare_controller import CompareController
 from app.controllers.file_controller import FileController
 from app.controllers.image_controller import ImageController
+from app.dialogs.batch_export_dialog import BatchExportDialog
+from app.dialogs.gif_export_dialog import GifExportDialog
 from app.dialogs.settings_dialog import SettingsDialog
 from app.dialogs.spectrum_dialog import SpectrumDialog
 from app.widgets.compare_panel import ComparePanel
@@ -52,7 +54,9 @@ from app.widgets.info_panel import InfoPanel
 from app.widgets.parameter_panel import ParameterPanel
 from app.widgets.variable_panel import VariablePanel
 from core.dimension_detector import DimensionError
+from core.inset_composer import compose_insets
 from core.normalizer import Normalizer
+from models.inset import InsetBox
 from models.viewer_settings import ViewerSettings
 from app.utils import qt_image as image_utils
 
@@ -181,6 +185,15 @@ class MainWindow(QMainWindow):
         self.action_save.setShortcut(QKeySequence.StandardKey.Save)
         self.action_save.triggered.connect(self.save_image)
 
+        self.action_batch_export = QAction("批量导出", self)
+        self.action_batch_export.setShortcut("Ctrl+Shift+S")
+        self.action_batch_export.setToolTip("批量导出变量、文件列表或波段/帧序列")
+        self.action_batch_export.triggered.connect(self.open_batch_export)
+
+        self.action_gif_export = QAction("导出 GIF", self)
+        self.action_gif_export.setToolTip("将 3D 波段或 4D 帧序列导出为 GIF 动图")
+        self.action_gif_export.triggered.connect(self.open_gif_export)
+
         self.action_compare = QAction("对比模式", self)
         self.action_compare.setShortcut("Shift+C")
         self.action_compare.setCheckable(True)
@@ -191,6 +204,15 @@ class MainWindow(QMainWindow):
         self.action_roi.setCheckable(True)
         self.action_roi.setToolTip("开启后在图像上拖拽框选 ROI，生成平均光谱 ±1 std")
         self.action_roi.toggled.connect(self._on_roi_toggled)
+
+        self.action_inset = QAction("放大框", self)
+        self.action_inset.setShortcut("I")
+        self.action_inset.setCheckable(True)
+        self.action_inset.setToolTip("开启后在图像上拖拽添加局部放大画中画（最多 2 个）")
+        self.action_inset.toggled.connect(self._on_inset_toggled)
+
+        self.action_clear_insets = QAction("清空放大框", self)
+        self.action_clear_insets.triggered.connect(self._clear_insets)
 
         self.action_settings = QAction("设置", self)
         self.action_settings.triggered.connect(self._open_settings_dialog)
@@ -223,9 +245,13 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.action_open_folder)
         toolbar.addSeparator()
         toolbar.addAction(self.action_save)
+        toolbar.addAction(self.action_batch_export)
+        toolbar.addAction(self.action_gif_export)
         toolbar.addAction(self.action_fit)
         toolbar.addAction(self.action_compare)
         toolbar.addAction(self.action_roi)
+        toolbar.addAction(self.action_inset)
+        toolbar.addAction(self.action_clear_insets)
         toolbar.addSeparator()
         toolbar.addAction(self.action_settings)
         toolbar.addAction(self.action_clear_cache)
@@ -279,6 +305,7 @@ class MainWindow(QMainWindow):
         self.image_viewer.pixel_hovered.connect(self._show_pixel_info)
         self.image_viewer.pixel_clicked.connect(self._show_spectrum)
         self.image_viewer.roi_selected.connect(self._on_roi_selected)
+        self.image_viewer.inset_selected.connect(self._on_inset_selected)
         self.parameter_panel.auto_range_requested.connect(self._auto_fill_manual_range)
         self.compare_panel.source_selected.connect(self._on_compare_source)
         self.compare_panel.mode_changed.connect(self._on_compare_mode)
@@ -536,11 +563,12 @@ class MainWindow(QMainWindow):
             result.display_range,
         )
 
+        display_image = self._compose_display_insets(result.image, result)
         if self._pending_fit:
-            self.image_viewer.show_image(result.image, self.settings.colormap)
+            self.image_viewer.show_image(display_image, self.settings.colormap)
             self._pending_fit = False
         else:
-            self.image_viewer.set_image(result.image, self.settings.colormap)
+            self.image_viewer.set_image(display_image, self.settings.colormap)
 
         band_text = (
             f"R{result.bands_used[0]}/G{result.bands_used[1]}/B{result.bands_used[2]}"
@@ -648,6 +676,10 @@ class MainWindow(QMainWindow):
             return
         try:
             image_a, image_b, diff = self.compare_controller.display_pair()
+            primary = self.image_controller.result
+            if primary is not None:
+                image_a = self._compose_display_insets(image_a, primary)
+                image_b = self._compose_display_insets(image_b, primary)
             self.compare_viewer.set_images(
                 image_a, image_b, diff, self.settings.colormap
             )
@@ -692,16 +724,29 @@ class MainWindow(QMainWindow):
         return isinstance(widget, (QLineEdit, QTextEdit, QSpinBox))
 
     def _current_export_pixmap(self) -> QPixmap:
-        """当前渲染结果的 QPixmap；开启 Colorbar 时合成到导出图右侧。"""
+        """当前渲染结果的 QPixmap；启用放大框/Colorbar 时按序合成。"""
         result = self.image_controller.result
         if result is None:
             return QPixmap()
-        pixmap = image_utils.ndarray_to_pixmap(result.image, self.settings.colormap)
+        image = self._compose_display_insets(result.image, result)
+        pixmap = image_utils.ndarray_to_pixmap(image, self.settings.colormap)
         if self.settings.show_colorbar and not result.is_rgb:
             pixmap = compose_colorbar(
                 pixmap, result.display_range, self.settings.colormap
             )
         return pixmap
+
+    def _compose_display_insets(self, image: np.ndarray, result) -> np.ndarray:
+        """将当前局部放大框合成到 RGB uint8 图像上（纯 core 渲染）。"""
+        if not (self.settings.insets_enabled and self.settings.insets):
+            return image
+        rgb = (
+            image_utils.apply_colormap(image, self.settings.colormap)
+            if np.ndim(image) == 2
+            else image_utils.to_uint8(image)
+        )
+        raw = result.raw_hwc if result.raw_hwc is not None else result.hwc
+        return compose_insets(rgb, self.settings.insets, (raw.shape[1], raw.shape[0]))
 
     def copy_image(self):
         if self._typing_in_widget():
@@ -893,11 +938,88 @@ class MainWindow(QMainWindow):
         self.image_viewer.set_roi_rects([])
 
     def _on_roi_toggled(self, enabled: bool):
+        if enabled and self.action_inset.isChecked():
+            self.action_inset.setChecked(False)
         self.image_viewer.set_roi_mode(enabled)
         self.statusBar().showMessage(
             "ROI 框选模式：在图像上按住左键拖拽矩形" if enabled
             else "已退出 ROI 框选模式"
         )
+
+    def _on_inset_toggled(self, enabled: bool):
+        if enabled and self.action_roi.isChecked():
+            self.action_roi.setChecked(False)
+        self.image_viewer.set_inset_mode(enabled)
+        self.statusBar().showMessage(
+            "放大框模式：在图像上拖拽矩形添加局部放大画中画（最多 2 个）" if enabled
+            else "已退出放大框模式"
+        )
+
+    def _on_inset_selected(self, x0: int, y0: int, x1: int, y1: int):
+        if len(self.settings.insets) >= config.INSET_MAX_COUNT:
+            self.statusBar().showMessage(f"最多同时添加 {config.INSET_MAX_COUNT} 个放大框")
+            return
+        sx0, sy0 = self.image_controller.map_display_to_source(x0, y0)
+        sx1, sy1 = self.image_controller.map_display_to_source(x1, y1)
+        if sx0 < 0 or sx1 < 0:
+            return
+        idx = len(self.settings.insets)
+        color = "#ef4444" if idx == 0 else "#22c55e"
+        corner = "bottom-right" if idx == 0 else "bottom-left"
+        self.settings.insets.append(
+            InsetBox(
+                id=idx + 1,
+                x0=min(sx0, sx1),
+                y0=min(sy0, sy1),
+                x1=max(sx0, sx1),
+                y1=max(sy0, sy1),
+                corner=corner,
+                borderColor=color,
+                borderWidth=2,
+                scaleRatio=config.INSET_SCALE_RATIO,
+                interpolation="nearest",
+            )
+        )
+        self.settings.insets_enabled = True
+        self.refresh_render()
+        self.statusBar().showMessage(f"已添加放大框 {idx + 1}/{config.INSET_MAX_COUNT}")
+
+    def _clear_insets(self):
+        self.settings.insets.clear()
+        self.action_inset.setChecked(False)
+        self.refresh_render()
+        self.statusBar().showMessage("已清空放大框")
+
+    def open_batch_export(self):
+        if self.image_controller.mat_file is None and self.file_browser.list.count() == 0:
+            QMessageBox.information(self, "批量导出", "请先打开文件或文件夹")
+            return
+        paths = [
+            Path(self.file_browser.list.item(index).data(0x0100))
+            for index in range(self.file_browser.list.count())
+        ]
+        BatchExportDialog(
+            self,
+            self.settings,
+            self.image_controller.mat_file,
+            self.image_controller.variable,
+            paths,
+            self.image_controller.channel_count(),
+            self.image_controller.frame_count(),
+        ).exec()
+
+    def open_gif_export(self):
+        mat_file = self.image_controller.mat_file
+        variable = self.image_controller.variable
+        if mat_file is None or variable is None:
+            QMessageBox.information(self, "导出 GIF", "请先加载并选择一个变量")
+            return
+        channels = self.image_controller.channel_count()
+        frames = self.image_controller.frame_count()
+        if channels <= 1 and frames <= 1:
+            QMessageBox.information(self, "导出 GIF", "GIF 动图需要 3D 多波段或 4D 多帧数据")
+            return
+        GifExportDialog(self, self.settings, mat_file, variable, channels, frames).exec()
 
     def _on_roi_selected(self, x0: int, y0: int, x1: int, y1: int):
         """显示坐标 → 原图坐标，提取 ROI 均值/标准差并绘制阴影带。"""

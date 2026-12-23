@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { renderToRgba } from '../core/imageProcessor';
+import { composeInsetsRgba, type InsetBox } from '../core/insetComposer';
 import { computeDiffRaster } from '../core/compareMetrics';
 import type { RasterPlane } from '../core/resizer';
 import type { RenderResult } from '../core/imageProcessor';
@@ -45,7 +46,12 @@ function sharedRaster(result: RenderResult, range: [number, number]): RasterPlan
   return { data, width: raster.width, height: raster.height, channels: 1 };
 }
 
-function rasterToCanvas(result: RenderResult, colormap: string, range?: [number, number] | null): HTMLCanvasElement | null {
+function rasterToCanvas(
+  result: RenderResult,
+  colormap: string,
+  range?: [number, number] | null,
+  insets?: InsetBox[],
+): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
   const raster = range && result.raster.channels === 1 && result.view.channels >= 1
     ? sharedRaster(result, range)
@@ -55,8 +61,12 @@ function rasterToCanvas(result: RenderResult, colormap: string, range?: [number,
   canvas.height = raster.height;
   const context = canvas.getContext('2d');
   if (!context) return null;
+  const rgba = renderToRgba({ ...result, raster }, colormap);
+  const composed = insets && insets.length > 0
+    ? composeInsetsRgba(rgba, raster.width, raster.height, insets, result.sourceWidth, result.sourceHeight)
+    : rgba;
   context.putImageData(
-    new ImageData(renderToRgba({ ...result, raster }, colormap), raster.width, raster.height),
+    new ImageData(new Uint8ClampedArray(composed), raster.width, raster.height),
     0,
     0,
   );
@@ -106,6 +116,8 @@ export const CompareViewer = forwardRef<CompareViewerHandle>(function CompareVie
   const result = useViewerStore((state) => state.result);
   const compare = useViewerStore((state) => state.compare);
   const colormap = useViewerStore((state) => state.settings.colormap);
+  const insets = useViewerStore((state) => state.insets);
+  const insetsEnabled = useViewerStore((state) => state.insetsEnabled);
   const inspectPixel = useViewerStore((state) => state.inspectPixel);
   const updateCompareOptions = useViewerStore((state) => state.updateCompareOptions);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -230,14 +242,15 @@ export const CompareViewer = forwardRef<CompareViewerHandle>(function CompareVie
   useEffect(() => {
     if (!result || !compare.secondaryResult) return;
     const range = compare.sharedScale ? viewRange(result) : null;
+    const activeInsets = insetsEnabled && insets.length > 0 ? insets : undefined;
     sourcesRef.current = {
-      a: rasterToCanvas(result, colormap),
+      a: rasterToCanvas(result, colormap, null, activeInsets),
       b: compare.mode === 'DIFF'
         ? diffCanvas(result, compare.secondaryResult, compare.diffGain)
-        : rasterToCanvas(compare.secondaryResult, colormap, range),
+        : rasterToCanvas(compare.secondaryResult, colormap, range, activeInsets),
     };
     draw();
-  }, [result, compare.secondaryResult, compare.mode, compare.sharedScale, compare.diffGain, colormap, draw]);
+  }, [result, compare.secondaryResult, compare.mode, compare.sharedScale, compare.diffGain, colormap, insets, insetsEnabled, draw]);
 
   useEffect(() => {
     const container = containerRef.current;

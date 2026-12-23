@@ -5,11 +5,13 @@ from pathlib import Path
 import numpy as np
 from matplotlib import colormaps
 
-NAMES = ("gray", "viridis", "plasma", "inferno", "magma", "jet")
+NAMES = ("gray", "viridis", "plasma", "inferno", "magma", "jet", "coolwarm", "RdBu", "seismic")
+union = " | ".join(f"'{n}'" for n in NAMES)
+arr = ", ".join(f"'{n}'" for n in NAMES)
 lines = [
     "/** 由 scripts/generate_colormaps.py 从 matplotlib 生成；禁止手改数值。 */",
-    "export type ColormapName = 'gray' | 'viridis' | 'plasma' | 'inferno' | 'magma' | 'jet';",
-    "export const COLORMAP_NAMES: ColormapName[] = ['gray', 'viridis', 'plasma', 'inferno', 'magma', 'jet'];",
+    f"export type ColormapName = {union};",
+    f"export const COLORMAP_NAMES: ColormapName[] = [{arr}];",
     "const DATA: Record<ColormapName, number[]> = {",
 ]
 for name in NAMES:

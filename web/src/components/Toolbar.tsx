@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Activity, Columns2, Copy, Database, Download, FolderOpen, Images, Maximize2, Package, Scan, ZoomIn, ZoomOut } from 'lucide-react';
+import { Activity, Columns2, Copy, Database, Download, FolderOpen, Images, Maximize2, Package, Scan, SquareDashedMousePointer, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
 import { availableSamples } from '../utils/fileSelection';
 import { readerRegistry } from '../core/readers/registry';
 
@@ -22,6 +22,10 @@ interface ToolbarProps {
   spectrumOpen?: boolean;
   onCompare?: () => void;
   compareOpen?: boolean;
+  onToggleInset?: () => void;
+  insetActive?: boolean;
+  insetCount?: number;
+  onClearInsets?: () => void;
 }
 
 export function Toolbar(props: ToolbarProps) {
@@ -73,6 +77,8 @@ export function Toolbar(props: ToolbarProps) {
       </a>
       {(props.onCopy || props.onExport || props.onBatch) && <div className="toolbar-group" aria-label="分析与导出操作">
         {props.onCompare && <button className={`icon-button ${props.compareOpen ? 'is-active' : ''}`} onClick={props.onCompare} disabled={!props.canExport} title="双图对比 (Shift+C)" aria-label="双图对比" aria-pressed={props.compareOpen}><Columns2 size={16} /></button>}
+        {props.onToggleInset && <button className={`icon-button ${props.insetActive ? 'is-active' : ''}`} onClick={props.onToggleInset} disabled={!props.canExport} title="局部放大框 (I)" aria-label="局部放大框" aria-pressed={props.insetActive}><SquareDashedMousePointer size={16} /></button>}
+        {props.onClearInsets && (props.insetCount ?? 0) > 0 && <button className="icon-button" onClick={props.onClearInsets} title="清空放大框" aria-label="清空放大框"><Trash2 size={15} /></button>}
         {props.onSpectrum && <button className={`icon-button ${props.spectrumOpen ? 'is-active' : ''}`} onClick={props.onSpectrum} disabled={!props.canExport} title="多点光谱对比" aria-label="多点光谱对比" aria-pressed={props.spectrumOpen}><Activity size={16} /></button>}
         {props.onCopy && <button className="icon-button" onClick={props.onCopy} disabled={!props.canExport} title="复制图像 (C)" aria-label="复制图像"><Copy size={16} /></button>}
         {props.onExport && <button className="button button-secondary" onClick={props.onExport} disabled={!props.canExport}><Download size={16} /><span>导出图像</span></button>}

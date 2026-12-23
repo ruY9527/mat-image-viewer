@@ -35,6 +35,10 @@ export default function App() {
   const setSpectrumOpen = useViewerStore((state) => state.setSpectrumOpen);
   const compareEnabled = useViewerStore((state) => state.compare.enabled);
   const toggleCompare = useViewerStore((state) => state.toggleCompare);
+  const activeTool = useViewerStore((state) => state.activeTool);
+  const setActiveTool = useViewerStore((state) => state.setActiveTool);
+  const insets = useViewerStore((state) => state.insets);
+  const clearInsets = useViewerStore((state) => state.clearInsets);
   const files = useViewerStore((state) => state.files);
   const currentFileId = useViewerStore((state) => state.currentFileId);
   const result = useViewerStore((state) => state.result);
@@ -196,6 +200,10 @@ export default function App() {
           onZoom={zoomActive}
           onCompare={() => toggleCompare()}
           compareOpen={compareEnabled}
+          onToggleInset={() => setActiveTool(activeTool === 'inset' ? 'pan' : 'inset')}
+          insetActive={activeTool === 'inset'}
+          insetCount={insets.length}
+          onClearInsets={clearInsets}
           onCopy={() => void handleCopy()}
           onExport={() => setExportOpen(true)}
           onBatch={() => void handleBatch()}

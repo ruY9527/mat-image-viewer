@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { FolderOpen, Move } from 'lucide-react';
 import { renderToRgba } from '../core/imageProcessor';
+import { composeInsetsRgba } from '../core/insetComposer';
 import { useViewerStore } from '../store/viewerStore';
 import { createFitGate, displayTargetKey } from '../utils/fitGate';
 
@@ -22,6 +23,10 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
   const requestSpectrum = useViewerStore((state) => state.requestSpectrum);
   const requestRoi = useViewerStore((state) => state.requestRoi);
   const roiRects = useViewerStore((state) => state.roiRects);
+  const activeTool = useViewerStore((state) => state.activeTool);
+  const insets = useViewerStore((state) => state.insets);
+  const insetsEnabled = useViewerStore((state) => state.insetsEnabled);
+  const addInset = useViewerStore((state) => state.addInset);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sourceRef = useRef<HTMLCanvasElement | null>(null);
@@ -149,10 +154,13 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
     const context = source.getContext('2d');
     if (!context) return;
     const rgba = renderToRgba(result, colormap);
-    context.putImageData(new ImageData(rgba, result.raster.width, result.raster.height), 0, 0);
+    const composed = insetsEnabled && insets.length > 0
+      ? composeInsetsRgba(rgba, result.raster.width, result.raster.height, insets, result.sourceWidth, result.sourceHeight)
+      : rgba;
+    context.putImageData(new ImageData(new Uint8ClampedArray(composed), result.raster.width, result.raster.height), 0, 0);
     sourceRef.current = source;
     draw();
-  }, [result, colormap, draw]);
+  }, [result, colormap, insets, insetsEnabled, draw]);
 
   const fitRef = useRef(fit);
   useEffect(() => { fitRef.current = fit; }, [fit]);
@@ -215,7 +223,7 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          if (event.shiftKey) {
+          if (event.shiftKey || activeTool === 'inset') {
             const point = displayPoint(event);
             roiDragRef.current = { id: event.pointerId, x0: point.x, y0: point.y, x1: point.x, y1: point.y };
             setRoiPreview({ x0: point.x, y0: point.y, x1: point.x, y1: point.y });
@@ -257,7 +265,18 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
         onPointerUp={(event) => {
           const roiDrag = roiDragRef.current;
           if (roiDrag && roiDrag.id === event.pointerId) {
-            requestRoi(roiDrag.x0, roiDrag.y0, roiDrag.x1, roiDrag.y1);
+            if (activeTool === 'inset' && result) {
+              const toSrcX = (v: number) => Math.max(0, Math.min(result.sourceWidth - 1, Math.floor((v + 0.5) * result.sourceWidth / result.raster.width - 0.5)));
+              const toSrcY = (v: number) => Math.max(0, Math.min(result.sourceHeight - 1, Math.floor((v + 0.5) * result.sourceHeight / result.raster.height - 0.5)));
+              addInset({
+                x0: toSrcX(roiDrag.x0),
+                y0: toSrcY(roiDrag.y0),
+                x1: toSrcX(roiDrag.x1),
+                y1: toSrcY(roiDrag.y1),
+              });
+            } else {
+              requestRoi(roiDrag.x0, roiDrag.y0, roiDrag.x1, roiDrag.y1);
+            }
             roiDragRef.current = null;
             setRoiPreview(null);
             event.currentTarget.releasePointerCapture(event.pointerId);
@@ -280,7 +299,7 @@ export const ImageViewer = forwardRef<ImageViewerHandle, { onOpen: () => void }>
           setDragging(false);
         }}
       />
-      <div className="viewport-hint"><Move size={13} />拖动平移 · 滚轮缩放 · 双击 Fit · 右键取谱 · Shift 拖拽框选 ROI{hovering && ' · 悬停实时取像元'}</div>
+      <div className="viewport-hint"><Move size={13} />{activeTool === 'inset' ? '放大框模式：拖拽矩形添加局部放大画中画（最多 2 个）' : '拖动平移 · 滚轮缩放 · 双击 Fit · 右键取谱 · Shift 拖拽框选 ROI'}{hovering && activeTool !== 'inset' && ' · 悬停实时取像元'}</div>
       <output className="zoom-badge" aria-label="当前缩放">{zoomLabel}%</output>
       {loading && <div className="loading-overlay" role="status"><span className="spinner" />正在读取变量…</div>}
     </main>
